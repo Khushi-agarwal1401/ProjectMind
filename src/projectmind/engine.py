@@ -158,7 +158,7 @@ def grade_evidence(head_status: str, regressions: list[str], flaky: bool, covera
     if regressions or head_status == "failed" or "broken" in behavior:
         result = "Broken"
     elif (head_status not in {"passed", "no_tests", "skipped"} or flaky or "flaky" in behavior
-          or coverage is None or coverage < .5
+          or "unverified" in behavior or coverage is None or coverage < .5
           or not any(label in {"discriminating", "weak_discriminating", "non_discriminating"} for label in classifications)):
         result = "Unverified"
     elif coverage >= .8 and kill_rate is not None and kill_rate >= .8 and "discriminating" in classifications:
