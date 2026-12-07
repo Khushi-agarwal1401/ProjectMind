@@ -1,10 +1,17 @@
+CREATE TABLE users (
+    id TEXT PRIMARY KEY,
+    email TEXT NOT NULL UNIQUE,
+    password_hash TEXT NOT NULL,
+    created_at TEXT NOT NULL
+);
 CREATE TABLE memberships (
     workspace_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
-    user_id TEXT NOT NULL,
+    user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
     role TEXT NOT NULL CHECK (role IN ('Owner','Admin','Member','Reviewer','Agent')),
     created_at TEXT NOT NULL,
     PRIMARY KEY(workspace_id,user_id)
 );
+CREATE INDEX memberships_user ON memberships(user_id,workspace_id);
 CREATE TABLE settings (
     workspace_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
     key TEXT NOT NULL,

@@ -78,13 +78,18 @@ class WebApiTests(unittest.TestCase):
                 self.assertIn("tokens.css", response.text)
             self.assertEqual(client.get("/static/tokens.css").status_code, 200)
             project = client.post("/api/v1/projects", json={"name": "demo", "repository_path": "/tmp/demo"}).json()
-            contract = client.post("/api/v1/contracts", json={"content": {"project_id": project["id"], "title": "Discount", "why": "Customers need a discount."}})
+            contract = client.post("/api/v1/contracts", json={"content": {"project_id": project["id"], "title": "Discount", "why": "Customers need a discount.", "criteria": [{"id": "AC-1", "text": "Ten percent off totals ninety."}]}})
             self.assertEqual(contract.status_code, 201)
             self.assertEqual(client.get("/api/v1/contracts").json()["items"][0]["version"], 1)
-            behavior = client.post("/api/v1/behaviors", json={"project_id": project["id"], "text": "Ten percent off totals ninety."}).json()
+            behavior = client.get("/api/v1/behaviors").json()["items"][0]
             self.assertEqual(behavior["status"], "draft")
-            self.assertEqual(client.post(f"/api/v1/behaviors/{behavior['id']}/approve").json()["status"], "approved")
+            self.assertEqual(client.post(f"/api/v1/contracts/{contract.json()['id']}/approve").json()["status"], "approved")
             self.assertEqual(client.get("/api/v1/behaviors").json()["items"][0]["status"], "approved")
+            check = client.post("/api/v1/checks", json={"project_id": project["id"], "behavior_id": behavior["id"], "content": {"test": "smoke"}})
+            self.assertEqual(check.status_code, 201)
+            check_id = check.json()["id"]
+            self.assertTrue(client.post(f"/api/v1/checks/{check_id}/lock").json()["locked"])
+            self.assertTrue(client.get("/api/v1/checks").json()["items"][0]["locked"])
 
     def test_store_refuses_newer_database_schema(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -97,6 +102,29 @@ class WebApiTests(unittest.TestCase):
                 db.commit()
             with self.assertRaisesRegex(RuntimeError, "newer than this ProjectMind version supports"):
                 Store(path)
+
+    def test_team_login_uses_scrypt_sessions_and_csrf(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            app = create_app(Path(tmp) / "web.sqlite3", local_mode=False, session_secret="test-secret")
+            client = TestClient(app, base_url="https://testserver")
+            setup = client.post("/api/v1/auth/setup", json={"email": "owner@example.test", "password": "correct horse battery"})
+            self.assertEqual((setup.status_code, setup.json()["role"]), (201, "Owner"))
+            with app.state.store.connect() as db:
+                password_hash = db.execute("SELECT password_hash FROM users").fetchone()[0]
+            self.assertTrue(password_hash.startswith("scrypt$"))
+            self.assertNotIn("correct horse battery", password_hash)
+            denied = client.post("/api/v1/auth/login", json={"email": "owner@example.test", "password": "incorrect"})
+            self.assertEqual(denied.status_code, 401)
+            login = client.post("/api/v1/auth/login", json={"email": "owner@example.test", "password": "correct horse battery"})
+            self.assertEqual(login.status_code, 200)
+            csrf = login.json()["csrf_token"]
+            self.assertEqual(client.get("/screens/team").status_code, 200)
+            no_csrf = client.post("/api/v1/projects", json={"name": "blocked", "repository_path": "/tmp/no"})
+            self.assertEqual((no_csrf.status_code, no_csrf.json()["error"]["code"]), (403, "csrf_failed"))
+            created = client.post("/api/v1/projects", json={"name": "allowed", "repository_path": "/tmp/yes"}, headers={"X-CSRF-Token": csrf})
+            self.assertEqual(created.status_code, 201)
+            member = client.post("/api/v1/users", json={"email": "reviewer@example.test", "password": "another secure password", "role": "Reviewer"}, headers={"X-CSRF-Token": csrf})
+            self.assertEqual((member.status_code, member.json()["role"]), (201, "Reviewer"))
 
 
 if __name__ == "__main__":
