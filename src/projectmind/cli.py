@@ -106,6 +106,10 @@ def _parser() -> argparse.ArgumentParser:
     claims.add_argument("--json", action="store_true")
     ledger = subs.add_parser("ledger", help="summarize agent claims and verification trends")
     ledger.add_argument("--json", action="store_true")
+    serve = subs.add_parser("serve", help="start the local ProjectMind web API")
+    serve.add_argument("--host", default="127.0.0.1")
+    serve.add_argument("--port", type=int, default=8765)
+    serve.add_argument("--database", default=".projectmind/projectmind.sqlite3")
     return parser
 
 
@@ -436,6 +440,16 @@ def main(argv: list[str] | None = None) -> int:
         if args.command == "ledger":
             result = reliability_ledger(_stored_reports(root))
             print(canonical_json(result), end="")
+            return 0
+        if args.command == "serve":
+            if args.host not in {"127.0.0.1", "localhost", "::1"}:
+                raise ProjectMindError("serve binds to loopback only. Remote access needs an explicit trusted proxy and security review.")
+            try:
+                import uvicorn
+                from .web import create_app
+            except ImportError as exc:
+                raise ProjectMindError("The local API needs FastAPI and Uvicorn. Install projectmind[web] and retry.") from exc
+            uvicorn.run(create_app(root / args.database), host=args.host, port=args.port, log_level="info")
             return 0
         if args.command == "claims":
             reports = _stored_reports(root)

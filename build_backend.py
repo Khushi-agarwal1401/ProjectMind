@@ -20,7 +20,7 @@ def get_requires_for_build_wheel(config_settings=None):
 def prepare_metadata_for_build_wheel(metadata_directory, config_settings=None):
     target = Path(metadata_directory) / DIST
     target.mkdir(parents=True, exist_ok=True)
-    (target / "METADATA").write_text(f"Metadata-Version: 2.1\nName: {NAME}\nVersion: {VERSION}\nRequires-Python: >=3.11\n\n", encoding="utf-8")
+    (target / "METADATA").write_text(f"Metadata-Version: 2.1\nName: {NAME}\nVersion: {VERSION}\nRequires-Python: >=3.11\nProvides-Extra: web\nRequires-Dist: fastapi==0.142.2; extra == 'web'\nRequires-Dist: uvicorn==0.54.0; extra == 'web'\n\n", encoding="utf-8")
     (target / "WHEEL").write_text("Wheel-Version: 1.0\nGenerator: projectmind-offline-backend\nRoot-Is-Purelib: true\nTag: py3-none-any\n", encoding="utf-8")
     return DIST
 
@@ -28,9 +28,10 @@ def prepare_metadata_for_build_wheel(metadata_directory, config_settings=None):
 def build_wheel(wheel_directory, config_settings=None, metadata_directory=None):
     filename = f"{NAME}-{VERSION}-py3-none-any.whl"
     entries = {}
-    for path in sorted(Path("src/projectmind").glob("*.py")):
-        entries[f"projectmind/{path.name}"] = path.read_bytes()
-    entries[f"{DIST}/METADATA"] = f"Metadata-Version: 2.1\nName: {NAME}\nVersion: {VERSION}\nRequires-Python: >=3.11\n\n".encode()
+    for path in sorted(Path("src/projectmind").rglob("*")):
+        if path.is_file() and (path.suffix == ".py" or path.suffix == ".sql"):
+            entries[f"projectmind/{path.relative_to('src/projectmind').as_posix()}"] = path.read_bytes()
+    entries[f"{DIST}/METADATA"] = f"Metadata-Version: 2.1\nName: {NAME}\nVersion: {VERSION}\nRequires-Python: >=3.11\nProvides-Extra: web\nRequires-Dist: fastapi==0.142.2; extra == 'web'\nRequires-Dist: uvicorn==0.54.0; extra == 'web'\n\n".encode()
     entries[f"{DIST}/WHEEL"] = b"Wheel-Version: 1.0\nGenerator: projectmind-offline-backend\nRoot-Is-Purelib: true\nTag: py3-none-any\n"
     entries[f"{DIST}/entry_points.txt"] = b"[console_scripts]\nprojectmind = projectmind.cli:main\n"
     record = io.StringIO(newline="")
