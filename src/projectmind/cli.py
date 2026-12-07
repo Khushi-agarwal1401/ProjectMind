@@ -16,6 +16,7 @@ from . import __version__
 from .contracts import completeness, dump_contract, edge_case_suggestions, load_contract, suggested_questions, write_contract
 from .checks import check_lock_status, generate_checks, lock_checks
 from .intelligence import analyze_impact, convention_drift, duplicate_functions, scan_repository
+from .review import evidence_backed, review_queue
 from .engine import ProjectMindError, canonical_json, gate, report_for, run, sha256
 from .explanations import CATALOG, explain
 from .verification import compare_tests
@@ -100,10 +101,29 @@ def _parser() -> argparse.ArgumentParser:
 
 def _write_report(outdir: Path, report: dict) -> None:
     outdir.mkdir(parents=True, exist_ok=True)
-    (outdir / "report.json").write_text(canonical_json(report), encoding="utf-8")
+    report_json = canonical_json(report)
+    (outdir / "report.json").write_text(report_json, encoding="utf-8")
     body = html.escape(canonical_json(report))
-    page = "<!doctype html><html lang='en'><meta charset='utf-8'><meta name='viewport' content='width=device-width'><title>ProjectMind report</title><style>body{font:16px system-ui,sans-serif;max-width:1000px;margin:2rem auto;padding:0 1rem;color:#20242b;background:#fff}pre{white-space:pre-wrap;overflow-wrap:anywhere;background:#f2f4f7;padding:1rem;border-radius:8px}.badge{font-weight:700}</style><h1>ProjectMind verification</h1><p class='badge'>" + html.escape(report['trust_grade']) + " · " + html.escape(report['gate']['verdict']) + "</p><pre>" + body + "</pre></html>"
+    page = "<!doctype html><html lang='en'><meta charset='utf-8'><meta name='viewport' content='width=device-width'><title>ProjectMind report</title><style>:root{color-scheme:light dark;--bg:#fff;--fg:#20242b;--panel:#f2f4f7;--border:#c8ced8}@media(prefers-color-scheme:dark){:root{--bg:#171a20;--fg:#edf0f4;--panel:#252a33;--border:#454d5b}}body{font:16px system-ui,sans-serif;max-width:1000px;margin:2rem auto;padding:0 1rem;color:var(--fg);background:var(--bg)}pre{white-space:pre-wrap;overflow-wrap:anywhere;background:var(--panel);padding:1rem;border-radius:8px;border:1px solid var(--border)}button{font:inherit;padding:.5rem .8rem}.badge{font-weight:700}</style><h1>ProjectMind verification</h1><p class='badge'>" + html.escape(report['trust_grade']) + " · " + html.escape(report['gate']['verdict']) + "</p><button type='button' id='copy'>Copy report JSON</button><span id='copy-status' role='status' aria-live='polite'></span><pre id='report'>" + body + "</pre><script>document.getElementById('copy').addEventListener('click',async()=>{try{await navigator.clipboard.writeText(document.getElementById('report').textContent);document.getElementById('copy-status').textContent='Copied'}catch{document.getElementById('copy-status').textContent='Copy unavailable; select the report text'}})</script></html>"
     (outdir / "report.html").write_text(page, encoding="utf-8")
+    lines = ["# ProjectMind verification", "", f"**{report.get('gate', {}).get('verdict', 'unknown')} · {report.get('trust_grade', 'unknown')}**", ""]
+    ratio = report.get("evidence_backed", {}).get("ratio")
+    lines.append(f"Evidence-backed changed lines: {ratio:.1%}" if isinstance(ratio, (float, int)) else "Evidence-backed changed lines: unavailable")
+    lines.extend(["", "## Review queue", ""])
+    for item in report.get("review_queue", []):
+        where = f" `{item['file']}:{item['line']}`" if item.get("file") else ""
+        lines.append(f"- **{item['score']}** {item['reason']}{where}")
+    lines.extend(["", "## Findings", ""])
+    for flag in report.get("flags", []):
+        lines.append(f"- **{flag.get('severity', 'info')} · {flag.get('kind', 'finding')}** {flag.get('explanation', '')}")
+    lines.extend(["", "## Explanations", ""])
+    for key, item in sorted(report.get("explanations", {}).items()):
+        lines.append(f"- **{key}:** {item.get('meaning', '')} {item.get('why_it_matters', '')} Next: {item.get('next_step', '')}")
+    lines.extend(["", "## Limits", ""])
+    for limit in report.get("limits", []):
+        lines.append(f"- {limit}")
+    lines.append("")
+    (outdir / "report.md").write_text("\n".join(lines), encoding="utf-8")
 
 
 def _stored_reports(root: Path) -> list[dict]:
@@ -522,6 +542,8 @@ def main(argv: list[str] | None = None) -> int:
             if not check_status["locked"]:
                 report["skipped_steps"].append({"step": "locked behavior checks", "reason": "checks have not been locked"})
             report["limits"].append("A passing test suite alone is not a verification pass; coverage and mutation evidence are missing.")
+            report["evidence_backed"] = evidence_backed(report)
+            report["review_queue"] = review_queue(report)
             target = root / args.out if args.out else root / ".projectmind" / "runs" / report["run_id"]
             _write_report(target, report)
             if args.json:
@@ -529,7 +551,12 @@ def main(argv: list[str] | None = None) -> int:
             else:
                 head_result = report["tests"]["head"]["status"]
                 print(f"{report['gate']['verdict']} · {report['trust_grade']} — head tests: {head_result}; changed-line coverage: {report['coverage']['ratio']}")
-                print(f"Report: {target / 'report.html'}")
+                backed_ratio = report["evidence_backed"]["ratio"]
+                print(f"Evidence-backed changed lines: {backed_ratio:.1%}" if backed_ratio is not None else "Evidence-backed changed lines: unavailable")
+                for item in report["review_queue"][:3]:
+                    location = f" ({item['file']}:{item['line']})" if item.get("file") else ""
+                    print(f"Review {item['score']}: {item['reason']}{location}")
+                print(f"Reports: {target / 'report.html'} · {target / 'report.md'}")
             return 0
         if args.command == "quickstart":
             (root / ".projectmind").mkdir(exist_ok=True)

@@ -130,6 +130,7 @@ def compare_tests(repo: Path, base: str, head: str, timeout: int = 120, max_muta
         selected_before: dict[str, str] = {}
         selected_after: dict[str, str] = {}
         selected_coverage: dict[str, set[int]] = {}
+        coverage_by_test: dict[str, list[dict[str, Any]]] = {}
         flaky: set[str] = set()
         for filename in selected:
             old_run = _pytest(selected_base, timeout, trace=False, target=filename)
@@ -138,6 +139,11 @@ def compare_tests(repo: Path, base: str, head: str, timeout: int = 120, max_muta
             selected_after.update(new_run.get("cases", {}))
             for path, lines in new_run.get("coverage", {}).items():
                 selected_coverage.setdefault(path, set()).update(lines)
+                try:
+                    relative = Path(os.path.realpath(path)).relative_to(Path(os.path.realpath(after)))
+                except ValueError:
+                    continue
+                coverage_by_test.setdefault(filename, []).append({"file": relative.as_posix(), "lines": sorted(lines)})
             repeated = [_pytest(after, timeout, trace=False, target=filename) for _ in range(max(0, reruns))]
             for name, first in new_run.get("cases", {}).items():
                 if any(result.get("cases", {}).get(name, "absent") != first for result in repeated):
@@ -250,4 +256,4 @@ def compare_tests(repo: Path, base: str, head: str, timeout: int = 120, max_muta
         integrity["flags"].extend(weakening)
         return {"base": base_run, "head": head_run, "preserved_behavior": {"status": preserved_run["status"], "failures": behavior_changed},
                 "selected_test_files": selected, "tests": classifications, "regressions": regressions, "coverage": coverage,
-                "mutation": mutation_result, "integrity": integrity, "criteria": criteria_results, "flaky_tests": sorted(flaky)}
+                "coverage_by_test": coverage_by_test, "mutation": mutation_result, "integrity": integrity, "criteria": criteria_results, "flaky_tests": sorted(flaky)}
