@@ -1,14 +1,58 @@
-"""Optional provider contracts and hard free-only checks; no provider performs calls yet."""
+"""Optional, guarded local LLM access; deterministic verdicts never use providers."""
 from __future__ import annotations
 
 import hashlib
 from dataclasses import dataclass
 from typing import Protocol
 from urllib.parse import urlparse
+from urllib.error import HTTPError, URLError
+from urllib.request import Request, urlopen
+import json
 
 
 class Provider(Protocol):
     def complete(self, task: str, prompt: str) -> str: ...
+
+
+class OllamaProvider:
+    """Local Ollama chat endpoint; remote endpoints are rejected by the guard."""
+    def __init__(self, base_url: str, model: str, timeout: int = 45):
+        self.base_url, self.model, self.timeout = base_url.rstrip("/"), model, timeout
+
+    def complete(self, task: str, prompt: str) -> str:
+        del task
+        url = self.base_url if self.base_url.endswith("/api/chat") else self.base_url + "/api/chat"
+        body = json.dumps({"model": self.model, "messages": [{"role": "user", "content": prompt}], "stream": False}).encode()
+        request = Request(url, data=body, headers={"Content-Type": "application/json"}, method="POST")
+        try:
+            with urlopen(request, timeout=self.timeout) as response:
+                payload = json.loads(response.read().decode("utf-8"))
+        except HTTPError as exc:
+            if exc.code in {404, 429}:
+                raise FreeOnlyError(f"Local Ollama returned {exc.code}; optional generation is unavailable for this run.") from exc
+            raise FreeOnlyError(f"Local Ollama request failed with HTTP {exc.code}.") from exc
+        except (URLError, TimeoutError, OSError, json.JSONDecodeError) as exc:
+            raise FreeOnlyError(f"Local Ollama request failed ({type(exc).__name__}); continue with deterministic manual input.") from exc
+        content = (payload.get("message") or {}).get("content")
+        if not isinstance(content, str):
+            raise FreeOnlyError("Local Ollama returned no message content; continue with deterministic manual input.")
+        return content
+
+
+class GuardedProvider:
+    def __init__(self, provider: Provider, guard: FreeOnlyGuard):
+        self.provider, self.guard = provider, guard
+
+    def complete(self, task: str, prompt: str, *, includes_code: bool = False,
+                 allow_code_sharing: bool = False, fallback: str = "") -> str:
+        self.guard.reserve_call(includes_code=includes_code, allow_code_sharing=allow_code_sharing)
+        try:
+            return self.provider.complete(task, prompt)
+        except FreeOnlyError as exc:
+            if any(token in str(exc) for token in ("returned 404", "returned 429")):
+                self.guard.quota_error()
+                return fallback
+            raise
 
 
 class FreeOnlyError(RuntimeError):
@@ -67,9 +111,19 @@ def input_cache_key(task: str, prompt: str) -> str:
     return hashlib.sha256((task + "\0" + prompt).encode("utf-8")).hexdigest()
 
 
-def get_provider(name: str, **settings) -> Provider | None:
+def get_provider(name: str, **settings) -> GuardedProvider | None:
     if name == "none":
         return None
     if name not in {"ollama", "gemini", "openai_compatible"}:
         raise FreeOnlyError(f"Provider {name!r} is not allowed.")
-    raise NotImplementedError(f"DESIGNED ONLY: the {name} provider adapter is not implemented; no network call was made.")
+    default_url = "http://localhost:11434" if name == "ollama" else settings.get("base_url")
+    guard = settings.get("guard") or FreeOnlyGuard(provider=name, base_url=settings.get("base_url", default_url),
+                                                      confirmed_free=settings.get("confirmed_free", False),
+                                                      api_key=settings.get("api_key"))
+    guard.check()
+    if name != "ollama":
+        raise FreeOnlyError(f"{name} is not connected: ProjectMind only implements local Ollama so the free-only policy cannot silently incur charges.")
+    model = settings.get("model")
+    if not isinstance(model, str) or not model.strip():
+        raise FreeOnlyError("Local Ollama needs an explicit model name. Provide model='…' after installing and selecting a local model.")
+    return GuardedProvider(OllamaProvider(guard.base_url or "http://localhost:11434", model, settings.get("timeout", 45)), guard)

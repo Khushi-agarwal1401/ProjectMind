@@ -10,12 +10,13 @@ import shutil
 import sys
 import tempfile
 import re
+import platform
 from datetime import datetime, timezone
 from urllib.request import Request, urlopen
 from urllib.parse import urlparse
 from pathlib import Path
 
-from . import __version__
+from . import __version__, REPORT_SCHEMA_VERSION
 from .contracts import completeness, dump_contract, edge_case_suggestions, load_contract, suggested_questions, write_contract
 from .checks import check_lock_status, generate_checks, lock_checks
 from .intelligence import analyze_impact, convention_drift, duplicate_functions, scan_repository
@@ -36,6 +37,20 @@ def _parser() -> argparse.ArgumentParser:
     subs = parser.add_subparsers(dest="command")
     doctor = subs.add_parser("doctor", help="check local verification tools")
     doctor.add_argument("--json", action="store_true")
+    explain_cmd = subs.add_parser("explain", help="explain a grade, flag, gate reason, or stored finding")
+    explain_cmd.add_argument("id")
+    explain_cmd.add_argument("--json", action="store_true")
+    accept_cmd = subs.add_parser("accept", help="record a reasoned acceptance for a non-high finding")
+    accept_cmd.add_argument("flag_id")
+    accept_cmd.add_argument("--reason", required=True)
+    accept_cmd.add_argument("--expires", default=None)
+    accept_cmd.add_argument("--json", action="store_true")
+    calibrate_cmd = subs.add_parser("calibrate", help="summarize stored measurements near current thresholds")
+    calibrate_cmd.add_argument("--json", action="store_true")
+    feedback_cmd = subs.add_parser("feedback", help="preview a scrubbed, source-free feedback bundle")
+    feedback_cmd.add_argument("--out", default=".projectmind/feedback.zip")
+    feedback_cmd.add_argument("--yes", action="store_true", help="write the previewed bundle without an interactive prompt")
+    feedback_cmd.add_argument("--json", action="store_true")
     init = subs.add_parser("init", help="create local ProjectMind state")
     init.add_argument("--json", action="store_true")
     contract = subs.add_parser("contract", help="create or check a change contract")
@@ -97,6 +112,7 @@ def _parser() -> argparse.ArgumentParser:
     demo.add_argument("--json", action="store_true")
     quick = subs.add_parser("quickstart", help="create a starter contract and inspect the latest diff")
     quick.add_argument("--json", action="store_true")
+    quick.add_argument("--yes", action="store_true", help="acknowledge repository code execution for the verification run")
     start = subs.add_parser("start", help="create a worktree for an approved contract")
     start.add_argument("--file", default=".projectmind/contract.toml")
     start.add_argument("--json", action="store_true")
@@ -123,13 +139,16 @@ def _parser() -> argparse.ArgumentParser:
     loop.add_argument("--iterations", type=int, default=3)
     loop.add_argument("--timeout", type=int, default=1800)
     loop.add_argument("--yes", action="store_true", help="acknowledge that the adapter may execute arbitrary repository code")
+    loop.add_argument("--json", action="store_true")
     gh_action = subs.add_parser("gh-action", help="write a GitHub Actions workflow; does not commit it")
     gh_action.add_argument("--out", default=".github/workflows/projectmind.yml")
     gh_action.add_argument("--base", default="${{ github.event.pull_request.base.sha }}")
+    gh_action.add_argument("--json", action="store_true")
     serve = subs.add_parser("serve", help="start the local ProjectMind web API")
     serve.add_argument("--host", default="127.0.0.1")
     serve.add_argument("--port", type=int, default=8765)
     serve.add_argument("--database", default=".projectmind/projectmind.sqlite3")
+    serve.add_argument("--team-mode", action="store_true", help="require scrypt-backed workspace accounts and secure session cookies")
     probe = subs.add_parser("probe", help="replay common browser input edge cases")
     probe.add_argument("url")
     probe.add_argument("--out", default=None)
@@ -137,13 +156,16 @@ def _parser() -> argparse.ArgumentParser:
     probe.add_argument("--allow-remote", action="store_true")
     debug = subs.add_parser("debug-bundle", help="write an opt-in, redacted, source-free diagnostic bundle")
     debug.add_argument("--out", default=".projectmind/debug-bundle.zip")
+    debug.add_argument("--json", action="store_true")
     backup = subs.add_parser("backup", help="copy the local database with SQLite's backup API")
     backup.add_argument("--database", default=".projectmind/projectmind.sqlite3")
     backup.add_argument("--out", required=True)
+    backup.add_argument("--json", action="store_true")
     sheet = subs.add_parser("audit-sheet", help="audit a spreadsheet workbook")
     sheet.add_argument("file")
     sheet.add_argument("--source", default=None)
     sheet.add_argument("--out", default=None)
+    sheet.add_argument("--json", action="store_true")
     ci = subs.add_parser("ci", help="verify a change and fail unless its configured gate passes")
     ci.add_argument("--base", default="HEAD~1")
     ci.add_argument("--head", default="HEAD")
@@ -151,6 +173,7 @@ def _parser() -> argparse.ArgumentParser:
     ci.add_argument("--timeout", type=int, default=120)
     ci.add_argument("--max-mutants", type=int, default=30)
     ci.add_argument("--no-mutation", action="store_true")
+    ci.add_argument("--json", action="store_true")
     mcp = subs.add_parser("mcp", help="start the read-only ProjectMind MCP server over stdio")
     return parser
 
@@ -240,11 +263,133 @@ def _stored_reports(root: Path) -> list[dict]:
         for path in sorted(runs_dir.rglob("report.json")):
             try:
                 data = json.loads(path.read_text(encoding="utf-8"))
+                if data.get("schema_version", 1) > REPORT_SCHEMA_VERSION:
+                    raise ProjectMindError(f"Report {path} uses schema {data['schema_version']}, newer than supported schema {REPORT_SCHEMA_VERSION}. Upgrade ProjectMind.")
                 data["report_path"] = str(path)
                 reports.append(data)
             except (OSError, json.JSONDecodeError):
                 continue
     return reports
+
+
+def _flag_id(flag: dict) -> str:
+    identity = {key: flag.get(key) for key in ("kind", "file", "line", "test", "criterion", "summary", "function", "route", "observed", "duplicate_of")}
+    return "FLAG-" + sha256(canonical_json(identity).encode("utf-8"))[:12]
+
+
+def _apply_acceptances(root: Path, report: dict) -> list[dict]:
+    path = root / ".projectmind" / "accepted.json"
+    try:
+        records = json.loads(path.read_text(encoding="utf-8")) if path.exists() else []
+        if not isinstance(records, list):
+            records = []
+    except (OSError, json.JSONDecodeError):
+        records = []
+    today = datetime.now().date().isoformat()
+    active = {item.get("flag_id"): item for item in records if isinstance(item, dict) and
+              (not item.get("expires") or str(item.get("expires")) >= today)}
+    accepted_non_high = []
+    for flag in report.get("flags", []):
+        ident = _flag_id(flag)
+        flag["id"] = ident
+        record = active.get(ident)
+        if record:
+            flag["accepted"] = True
+            flag["acceptance"] = {"reason": record.get("reason"), "expires": record.get("expires")}
+            if flag.get("severity") != "high":
+                accepted_non_high.append(flag)
+        else:
+            flag["accepted"] = False
+    return accepted_non_high
+
+
+def _grade_at_thresholds(report: dict, low_coverage: float, high_coverage: float,
+                        medium_mutation: float, high_mutation: float) -> str | None:
+    tests = report.get("tests") or {}
+    head_status = (tests.get("head") or {}).get("status")
+    coverage = (report.get("coverage") or {}).get("ratio")
+    mutation = _mutation_rate(report.get("mutation") or {})
+    regressions = tests.get("regressions") or []
+    flaky = bool(tests.get("flaky_tests"))
+    classifications = [item.get("classification") for item in (tests.get("tests") or {}).values()]
+    behavior = [item.get("classification") for item in (report.get("behavior_results") or {}).get("criteria", {}).values()]
+    if head_status is None:
+        return None
+    if head_status == "failed" or regressions:
+        grade = "Broken"
+    elif (head_status not in {"passed", "no_tests", "skipped"} or flaky or "flaky" in behavior
+          or "unverified" in behavior or coverage is None or coverage < low_coverage
+          or not any(label in {"discriminating", "weak_discriminating", "non_discriminating"} for label in classifications)):
+        grade = "Unverified"
+    elif coverage >= high_coverage and mutation is not None and mutation >= high_mutation and "discriminating" in classifications:
+        grade = "High"
+    elif coverage >= high_coverage and mutation is not None and mutation >= medium_mutation and "discriminating" in classifications:
+        grade = "Medium"
+    else:
+        grade = "Low"
+    if any(item.get("kind") == "test_weakened" for item in report.get("flags", [])) and grade not in {"Broken", "Unverified"}:
+        grade = "Low"
+    return grade
+
+
+def _hypothetical_gate(report: dict, thresholds: dict[str, float]) -> str | None:
+    from .engine import gate
+    grade = _grade_at_thresholds(report, thresholds["low_coverage"], thresholds["high_coverage"],
+                                 thresholds["medium_mutation"], thresholds["high_mutation"])
+    if grade is None:
+        return None
+    contract = report.get("contract") or {}
+    complete = bool(contract.get("approved") and (contract.get("completeness") or {}).get("valid"))
+    criteria = report.get("criteria") or {}
+    criteria_proven = bool(criteria) and all(item.get("status") == "proven" for item in criteria.values())
+    warnings = bool((contract.get("completeness") or {}).get("warnings"))
+    flags = [flag for flag in report.get("flags", []) if not (flag.get("accepted") and flag.get("severity") != "high")]
+    verdict, _ = gate(grade, flags, complete, tampered=bool((report.get("behavior_checks") or {}).get("tampered")),
+                      criteria_proven=criteria_proven if criteria else True, contract_warnings=warnings)
+    return verdict
+
+
+def _calibration(reports: list[dict]) -> dict:
+    metrics = {"changed_line_coverage": {"field": ("coverage", "ratio"), "thresholds": [0.5, 0.8]},
+               "mutation_kill_rate": {"field": ("mutation", "kill_rate"), "thresholds": [0.5, 0.8]},
+               "evidence_backed_ratio": {"field": ("evidence_backed", "ratio"), "thresholds": [0.5, 0.8]}}
+    output = {}
+    for name, config in metrics.items():
+        field = config["field"]
+        values = []
+        for report in reports:
+            value = report
+            for part in field:
+                value = value.get(part) if isinstance(value, dict) else None
+            if isinstance(value, (int, float)):
+                values.append(float(value))
+        values.sort()
+        entries = []
+        for threshold in config["thresholds"]:
+            gate_changes = {"lowered_by_0_05": 0, "raised_by_0_05": 0}
+            for report in reports:
+                current = (report.get("gate") or {}).get("verdict")
+                if current not in {"PASS", "REVIEW", "BLOCK"}:
+                    continue
+                for direction, delta in (("lowered_by_0_05", -.05), ("raised_by_0_05", .05)):
+                    hypothetical = {"low_coverage": .5, "high_coverage": .8, "medium_mutation": .5, "high_mutation": .8}
+                    if name == "changed_line_coverage":
+                        hypothetical["high_coverage"] = threshold + delta
+                    elif name == "mutation_kill_rate":
+                        hypothetical["high_mutation"] = threshold + delta
+                    else:
+                        # Evidence-backed ratio is a review prioritization metric, not a gate input.
+                        continue
+                    if _hypothetical_gate(report, hypothetical) not in {None, current}:
+                        gate_changes[direction] += 1
+            entries.append({"threshold": threshold, "below": sum(value < threshold for value in values),
+                            "at_or_above": sum(value >= threshold for value in values),
+                            "gate_results_changed": gate_changes})
+        output[name] = {"count": len(values), "min": min(values) if values else None,
+                        "median": values[len(values)//2] if values else None, "max": max(values) if values else None,
+                        "threshold_sensitivity": entries}
+    return {"runs": len(reports), "thresholds_changed": False, "measurements": output,
+            "note": "Nearby-threshold counts are sensitivity estimates for stored measurements; this command never changes gate settings."}
 
 
 def _current_commit(root: Path) -> str:
@@ -401,11 +546,27 @@ def main(argv: list[str] | None = None) -> int:
                     return False
             tools = {"python": sys.version.split()[0], "git": shutil.which("git"), "pytest": shutil.which("pytest"),
                      "coverage": shutil.which("coverage"), "node": shutil.which("node"), "chromium": next((shutil.which(x) for x in ("chromium", "chromium-browser", "google-chrome") if shutil.which(x)), None), "ollama": shutil.which("ollama"),
-                     "fastapi": module_available("fastapi"), "playwright": module_available("playwright"),
+                     "fastapi": module_available("fastapi"), "uvicorn": module_available("uvicorn"), "playwright": module_available("playwright"),
                      "tree_sitter": module_available("tree_sitter"), "tree_sitter_javascript": module_available("tree_sitter_javascript"),
                      "tree_sitter_typescript": module_available("tree_sitter_typescript"), "openpyxl": module_available("openpyxl"),
                      "mcp_sdk": module_available("mcp"), "stryker": shutil.which("stryker")}
-            result = {"available": tools, "skipped": [f"{k}: unavailable; install {k} to enable related checks" for k, v in tools.items() if not v]}
+            fixes = {"coverage": "python -m pip install coverage", "pytest": "python -m pip install pytest",
+                     "fastapi": "python -m pip install 'projectmind[web]'", "uvicorn": "python -m pip install 'projectmind[web]'",
+                     "playwright": "python -m pip install playwright && python -m playwright install chromium",
+                     "chromium": "python -m playwright install chromium", "tree_sitter": "python -m pip install tree-sitter",
+                     "tree_sitter_javascript": "python -m pip install tree-sitter-javascript",
+                     "tree_sitter_typescript": "python -m pip install tree-sitter-typescript",
+                     "openpyxl": "python -m pip install 'projectmind[spreadsheet]'", "mcp_sdk": "python -m pip install 'projectmind[mcp]'",
+                     "stryker": "npm install --save-dev @stryker-mutator/core @stryker-mutator/jest-runner"}
+            if platform.system() == "Darwin":
+                fixes.update({"git": "brew install git", "node": "brew install node", "ollama": "Install Ollama from https://ollama.com/download"})
+            elif platform.system() == "Linux":
+                fixes.update({"git": "sudo apt-get install git", "node": "sudo apt-get install nodejs npm", "ollama": "Install Ollama from https://ollama.com/download"})
+            elif platform.system() == "Windows":
+                fixes.update({"git": "winget install Git.Git", "node": "winget install OpenJS.NodeJS.LTS", "ollama": "Install Ollama from https://ollama.com/download"})
+            skipped = [{"tool": key, "reason": "not found", "fix": fixes.get(key, "Install the corresponding optional tool for this repository.")}
+                       for key, value in tools.items() if not value]
+            result = {"available": tools, "skipped": skipped}
             print(canonical_json(result), end="")
             return 0
         if args.command == "mcp":
@@ -683,6 +844,83 @@ def main(argv: list[str] | None = None) -> int:
                         "head": item.get("head"), "trust_grade": item.get("trust_grade"), "gate": (item.get("gate") or {}).get("verdict"), "report": item.get("report_path")} for item in reports]
             print(canonical_json(entries), end="")
             return 0
+        if args.command == "accept":
+            if not args.reason.strip():
+                raise ProjectMindError("Acceptance reason cannot be empty. State why this finding is safe to leave open.")
+            if args.expires:
+                try:
+                    expires = datetime.strptime(args.expires, "%Y-%m-%d").date().isoformat()
+                except ValueError as exc:
+                    raise ProjectMindError("Expiry must be a calendar date in YYYY-MM-DD format.") from exc
+            else:
+                expires = None
+            match = None
+            for report in _stored_reports(root):
+                for flag in report.get("flags", []):
+                    if _flag_id(flag) == args.flag_id:
+                        match = flag
+                        break
+                if match:
+                    break
+            if match is None:
+                raise ProjectMindError(f"No stored finding matches {args.flag_id}. Run verify and use its FLAG-… id.")
+            record = {"flag_id": args.flag_id, "kind": match.get("kind"), "severity": match.get("severity"),
+                      "reason": args.reason.strip(), "expires": expires, "accepted_at": datetime.now(timezone.utc).isoformat()}
+            state = root / ".projectmind"
+            state.mkdir(parents=True, exist_ok=True)
+            path = state / "accepted.json"
+            existing = json.loads(path.read_text(encoding="utf-8")) if path.exists() else []
+            existing = [item for item in existing if item.get("flag_id") != args.flag_id]
+            existing.append(record)
+            path.write_text(canonical_json(existing), encoding="utf-8")
+            print(canonical_json({**record, "affects_gate": match.get("severity") != "high"}), end="")
+            return 0
+        if args.command == "explain":
+            if args.id in CATALOG:
+                result = {"id": args.id, "explanation": explain(args.id), "evidence": [], "accepted": None}
+            else:
+                result = None
+                for report in _stored_reports(root):
+                    for flag in report.get("flags", []):
+                        if _flag_id(flag) == args.id:
+                            result = {"id": args.id, "kind": flag.get("kind"),
+                                      "explanation": flag.get("plain_language") or explain(flag.get("kind", "")),
+                                      "evidence": flag.get("evidence") or flag.get("snippet") or flag.get("test"),
+                                      "accepted": flag.get("acceptance")}
+                            break
+                    if result:
+                        break
+                if result is None:
+                    raise ProjectMindError(f"Unknown explanation or finding id {args.id!r}. Use a grade, flag kind, gate verdict, or stored FLAG-… id.")
+            print(canonical_json(result), end="")
+            return 0
+        if args.command == "calibrate":
+            print(canonical_json(_calibration(_stored_reports(root))), end="")
+            return 0
+        if args.command == "feedback":
+            reports = _stored_reports(root)
+            preview = {"schema_version": 1, "projectmind_version": __version__, "python": platform.python_version(),
+                       "platform": platform.system(), "configuration": {"contract_present": (root / ".projectmind" / "contract.toml").exists(),
+                       "knowledge_index_present": (root / ".projectmind" / "knowledge.json").exists()},
+                       "runs": [{"run_id": item.get("run_id"), "trust_grade": item.get("trust_grade"),
+                                 "gate": (item.get("gate") or {}).get("verdict"),
+                                 "flag_kinds": sorted({flag.get("kind", "unknown") for flag in item.get("flags", [])})}
+                                for item in reports[-20:]],
+                       "source_included": False, "secrets_included": False}
+            print(canonical_json({"preview": preview, "written": False}), flush=True)
+            if not args.yes:
+                print("Write exactly this source-free preview to the bundle? [y/N] ", end="", file=sys.stderr, flush=True)
+                if sys.stdin.readline().strip().lower() not in {"y", "yes"}:
+                    return 0
+            destination = _repo_file(root, args.out, "Feedback bundle")
+            if destination.exists():
+                raise ProjectMindError(f"Feedback bundle already exists at {destination}. Choose another --out path.")
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            import zipfile
+            with zipfile.ZipFile(destination, "w", compression=zipfile.ZIP_DEFLATED) as bundle:
+                bundle.writestr("feedback.json", canonical_json(preview))
+            print(canonical_json({"written": str(destination), "files": ["feedback.json"], "source_included": False}), flush=True)
+            return 0
         if args.command == "ledger":
             result = reliability_ledger(_stored_reports(root))
             print(canonical_json(result), end="")
@@ -695,7 +933,7 @@ def main(argv: list[str] | None = None) -> int:
                 from .web import create_app
             except ImportError as exc:
                 raise ProjectMindError("The local API needs FastAPI and Uvicorn. Install projectmind[web] and retry.") from exc
-            uvicorn.run(create_app(root / args.database), host=args.host, port=args.port, log_level="info")
+            uvicorn.run(create_app(root / args.database, local_mode=not args.team_mode), host=args.host, port=args.port, log_level="info")
             return 0
         if args.command == "probe":
             run_id = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
@@ -718,13 +956,21 @@ def main(argv: list[str] | None = None) -> int:
             print(canonical_json(result), end="")
             return 0
         if args.command == "audit-sheet":
-            try:
-                result = audit_sheet(_repo_file(root, args.file, "Spreadsheet"), _repo_file(root, args.source, "Source spreadsheet") if args.source else None)
-            except NotImplementedError as exc:
-                print(f"projectmind: {exc}", file=sys.stderr)
-                return 2
+            result = audit_sheet(_repo_file(root, args.file, "Spreadsheet"), _repo_file(root, args.source, "Source spreadsheet") if args.source else None)
+            if args.out:
+                output = _repo_file(root, args.out, "Audit output")
+                if output.suffix.lower() == ".json":
+                    json_path, html_path = output, output.with_suffix(".html")
+                else:
+                    json_path, html_path = output.with_suffix(".json"), output.with_suffix(".html")
+                json_path.parent.mkdir(parents=True, exist_ok=True)
+                json_path.write_text(canonical_json(result), encoding="utf-8")
+                from .spreadsheet import render_sheet_html
+                html_path.write_text(render_sheet_html(result), encoding="utf-8")
+                result["report_json"] = str(json_path)
+                result["report_html"] = str(html_path)
             print(canonical_json(result), end="")
-            return 0
+            return 0 if result.get("status") == "complete" else 2
         if args.command == "ci":
             verify_args = ["verify", "--base", args.base, "--head", args.head, "--yes", "--timeout", str(args.timeout),
                            "--max-mutants", str(args.max_mutants), "--json"]
@@ -937,7 +1183,9 @@ def main(argv: list[str] | None = None) -> int:
                 report.get("criteria", {}).get(str(item.get("id", "")), {}).get("status") == "proven"
                 for item in contract_info.get("criteria", []))
             contract_warnings = bool(contract_info and completeness(contract_info)["warnings"])
-            report["gate"]["verdict"], report["gate"]["reasons"] = gate(trust, report["flags"], is_complete, tampered=check_status["tampered"], criteria_proven=criteria_proven, contract_warnings=contract_warnings)
+            accepted_non_high = _apply_acceptances(root, report)
+            gate_flags = [flag for flag in report["flags"] if flag not in accepted_non_high]
+            report["gate"]["verdict"], report["gate"]["reasons"] = gate(trust, gate_flags, is_complete, tampered=check_status["tampered"], criteria_proven=criteria_proven, contract_warnings=contract_warnings)
             report["explanations"] = {key: explain(key) for key in CATALOG}
             for flag in report["flags"]:
                 if flag.get("kind") in CATALOG:
@@ -953,7 +1201,7 @@ def main(argv: list[str] | None = None) -> int:
                 report["skipped_steps"].append({"step": "adversarial replay", "reason": adversarial.get("reason", "browser replay did not complete")})
             report["limits"].append("A passing test suite alone is not a verification pass; coverage and mutation evidence are missing.")
             report["evidence_backed"] = evidence_backed(report)
-            report["review_queue"] = review_queue(report)
+            report["review_queue"] = review_queue({**report, "flags": gate_flags})
             target = root / args.out if args.out else root / ".projectmind" / "runs" / report["run_id"]
             from .webhooks import deliver_report_events
             report["webhooks"] = deliver_report_events(root, report)
@@ -971,11 +1219,41 @@ def main(argv: list[str] | None = None) -> int:
                 print(f"Reports: {target / 'report.html'} · {target / 'report.md'}")
             return 0
         if args.command == "quickstart":
-            (root / ".projectmind").mkdir(exist_ok=True)
-            contract = {"schema_version": 1, "id": "CHG-001", "why": "Describe why this change is needed.", "criteria": [], "allowed_paths": [], "preserve": [], "out_of_scope": [], "open_questions": ["Replace this starter contract before verification."]}
-            quick_contract = root / ".projectmind" / "contract.toml"
+            state = root / ".projectmind"
+            quick_contract = state / "contract.toml"
+            if quick_contract.exists():
+                raise ProjectMindError("A contract already exists; quickstart will not overwrite it. Review that contract and run projectmind verify.")
+            subject = run(["git", "show", "-s", "--format=%s", "HEAD"], root)
+            paths = run(["git", "diff-tree", "--no-commit-id", "--name-only", "-r", "HEAD"], root)
+            if subject.returncode or paths.returncode:
+                raise ProjectMindError("Quickstart needs a committed HEAD and its diff. Commit a change first, then retry.")
+            base = run(["git", "rev-parse", "--verify", "HEAD~1^{commit}"], root)
+            if base.returncode:
+                raise ProjectMindError("Quickstart needs a parent commit to compare against. Create one more commit, then retry.")
+            allowed = sorted({(str(Path(item).parent).replace("\\", "/") if str(Path(item).parent) not in {".", ""} else item.replace("\\", "/"))
+                              for item in paths.stdout.splitlines() if item})
+            state.mkdir(exist_ok=True)
+            contract = {"schema_version": 1, "id": "QUICKSTART-" + datetime.now().strftime("%Y%m%d%H%M%S"),
+                        "title": subject.stdout.strip() or "Last commit", "why": f"Review the intent and behavior of the last commit: {subject.stdout.strip()}",
+                        "criteria": [], "allowed_paths": allowed, "preserve": [], "out_of_scope": [],
+                        "open_questions": ["Add observable acceptance criteria and preserve requirements before approving this contract."]}
             write_contract(quick_contract, contract)
-            print(canonical_json({"created": ".projectmind/contract.toml", "status": "starter only; criteria and allowed paths must be filled in"}))
+            output = io.StringIO()
+            verify_args = ["verify", "--base", "HEAD~1", "--head", "HEAD", "--no-run-app", "--no-browser", "--no-mutation", "--json"]
+            if args.yes:
+                verify_args.append("--yes")
+            with contextlib.redirect_stdout(output):
+                result_code = main(verify_args)
+            if result_code:
+                print(canonical_json({"contract": ".projectmind/contract.toml", "verification": "not completed", "exit_code": result_code}))
+                return result_code
+            try:
+                report = json.loads(output.getvalue())
+            except json.JSONDecodeError:
+                raise ProjectMindError("Verification output was not valid JSON. Inspect projectmind debug-bundle.")
+            result = {"contract": ".projectmind/contract.toml", "changed_paths": paths.stdout.splitlines(), "verification": report,
+                      "plain_language": "The checks ran with app startup, browser replay, and mutation testing disabled. The draft contract has no approved behaviors, so the gate cannot be a merge approval; review the requirements and report before proceeding."}
+            print(canonical_json(result), end="")
             return 0
         if args.command == "demo":
             dest = root / ".projectmind" / "demos" / args.name
@@ -985,8 +1263,11 @@ def main(argv: list[str] | None = None) -> int:
             return 0
         _parser().print_help()
         return 0
-    except (ProjectMindError, OSError) as exc:
+    except (ProjectMindError, OSError, ValueError) as exc:
         print(f"projectmind: {exc} Next step: run projectmind debug-bundle when available.", file=sys.stderr)
+        return 2
+    except Exception as exc:
+        print(f"projectmind: Unexpected failure ({type(exc).__name__}). Next step: run projectmind debug-bundle.", file=sys.stderr)
         return 2
 
 

@@ -9,6 +9,51 @@ from projectmind.js_adapters import run_stryker
 
 
 class IntelligenceTests(unittest.TestCase):
+    def test_duplicate_and_convention_detector_precision_fixtures(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            root.mkdir(exist_ok=True)
+            body = "def {name}(x):\n    a = x + 1\n    b = a * 2\n    c = b - 3\n    d = c / 4\n    e = d + 5\n    f = e * 6\n    return f\n"
+            changed = []
+            for index in range(5):
+                base = root / f"old{index}.py"
+                clone = root / f"clone{index}.py"
+                base.write_text(body.format(name=f"original{index}"), encoding="utf-8")
+                clone.write_text(body.format(name=f"copy{index}"), encoding="utf-8")
+                changed.append(clone.name)
+            traps = {
+                "trap0.py": "def f(x):\n    a=x==1\n    b=a and x>2\n    c=b or x<3\n    d=not c\n    e=d is True\n    f=e != False\n    return f\n",
+                "trap1.py": "def f(x):\n    a=x+1\n    b=a-2\n    c=b*3\n    d=c/4\n    e=d**5\n    f=e//6\n    return f\n",
+                "trap2.py": "def f(x):\n    a=[]\n    for i in range(x):\n        a.append(i)\n    b=len(a)\n    c=sum(a)\n    d=max(a or [0])\n    e=min(a or [0])\n    return b+c+d+e\n",
+                "trap3.py": "def f(x):\n    a=0\n    while x>0:\n        a+=x\n        x-=1\n    b=a+1\n    c=b+2\n    d=c+3\n    e=d+4\n    return e\n",
+                "trap4.py": "def f(x):\n    try:\n        a=int(x)\n    except ValueError:\n        a=0\n    b=a+1\n    c=b+2\n    d=c+3\n    e=d+4\n    return e\n",
+            }
+            for filename, source in traps.items():
+                (root / filename).write_text(source, encoding="utf-8")
+                changed.append(filename)
+            findings = duplicate_functions(root, changed)["findings"]
+            detected_clones = {item["file"] for item in findings if item["file"].startswith("clone")}
+            false_positives = {item["file"] for item in findings if item["file"].startswith("trap")}
+            self.assertEqual(len(detected_clones), 5)
+            self.assertEqual(false_positives, set())
+
+        profile = {"conventions": {"dominant_response_envelope": {"value": "data,error", "count": 8, "total": 8, "share": 1.0},
+                                    "dominant_error_style": {"value": "ApiError", "count": 8, "total": 8, "share": 1.0}},
+                   "pins": [], "files": {}}
+        changed_paths = []
+        for index in range(5):
+            path = f"route{index}.py"
+            changed_paths.append(path)
+            profile["files"][path] = {"routes": [{"path": f"/route{index}", "returned_keys": ["result"]}], "raises": ["ValueError"]}
+        detected = convention_drift(profile, changed_paths)
+        self.assertEqual(len(detected), 10)
+        traps = {"files": {f"trap{index}.py": {"routes": [{"path": "/safe", "returned_keys": ["data", "error"]}], "raises": ["ApiError"]}
+                          for index in range(5)}, "conventions": profile["conventions"], "pins": []}
+        rejected = convention_drift(traps, list(traps["files"]))
+        self.assertEqual(rejected, [])
+        print("duplicate detector fixture precision: 5/5 duplicates detected; 5/5 traps rejected")
+        print("convention detector fixture precision: 5/5 drifts detected; 5/5 traps rejected")
+
     def test_incremental_index_and_reverse_impact(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -31,6 +76,14 @@ class IntelligenceTests(unittest.TestCase):
             self.assertTrue(impact["plan"]["api"] is False)
             persisted = json.loads((root / ".projectmind/knowledge.json").read_text())
             self.assertEqual(persisted["schema_version"], 1)
+
+    def test_newer_knowledge_schema_is_refused(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / ".projectmind").mkdir()
+            (root / ".projectmind" / "knowledge.json").write_text('{"schema_version": 99}')
+            with self.assertRaisesRegex(ValueError, "newer than supported"):
+                scan_repository(root)
 
     def test_convention_profile_and_duplicate_functions_are_explicit(self):
         with tempfile.TemporaryDirectory() as tmp:

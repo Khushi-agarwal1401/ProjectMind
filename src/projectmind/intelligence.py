@@ -95,6 +95,8 @@ def scan_repository(root: Path, output: Path | None = None) -> dict[str, Any]:
             old = json.loads(target.read_text(encoding="utf-8"))
         except (OSError, json.JSONDecodeError):
             old = {}
+    if old.get("schema_version", 0) > SCHEMA_VERSION:
+        raise ValueError(f"Knowledge index schema {old['schema_version']} is newer than supported schema {SCHEMA_VERSION}; upgrade ProjectMind.")
     old_files = old.get("files", {}) if old.get("schema_version") == SCHEMA_VERSION else {}
     found: dict[str, bytes] = {}
     not_extracted: dict[str, str] = {}

@@ -43,6 +43,18 @@ CATALOG = {
     "Verified-Medium": ("This behavior has useful but incomplete evidence.", "A discriminating check passed, while coverage or mutation evidence is below the high threshold or unavailable.", "Add focused checks for uncovered lines or surviving mutants."),
     "Low-Confidence": ("This behavior has weak evidence.", "The check did not distinguish old from new code, missed changed lines, or failed to detect injected faults.", "Improve the assertion and add direct coverage for the behavior."),
     "Flaky": ("This behavior produced inconsistent results across reruns.", "An inconsistent check cannot establish a stable result.", "Remove the source of nondeterminism and rerun verification."),
+    "formula_error": ("A cell contains a spreadsheet formula error.", "Downstream totals and reports may be wrong or incomplete.", "Inspect the formula and its referenced cells, then recalculate in a spreadsheet application."),
+    "inconsistent_formula": ("This formula differs from the dominant relative-reference pattern nearby.", "A copied or extended formula may have drifted from neighboring calculations.", "Compare its references with adjacent formulas and confirm the intended calculation."),
+    "hardcoded_number": ("A formula contains a numeric constant.", "Changing the underlying assumptions may leave this calculation stale.", "Move the assumption into a labeled input cell or confirm that the constant is intentional."),
+    "short_range": ("A referenced range ends beside another populated cell.", "The formula may omit the last data row or column.", "Inspect the adjacent value and extend the range if it belongs in the total."),
+    "total_mismatch": ("A cached total differs from numeric components in its SUM range.", "The saved result may be stale or the total formula may be incorrect.", "Recalculate the workbook and compare the total with its component cells."),
+    "source_tie_out": ("A workbook total differs from the matching source total.", "The workbook may omit, duplicate, or transform input rows unexpectedly.", "Trace the source total into the workbook and correct or explain the difference."),
+    "hidden_sheet": ("A worksheet is hidden.", "Important calculations or inputs may not be visible to a reviewer.", "Unhide it or document why the sheet should remain hidden."),
+    "hidden_row": ("A row is hidden.", "Values in that row may be excluded from a human review.", "Inspect its cells and confirm the row should remain hidden."),
+    "hidden_column": ("A column is hidden.", "Inputs or calculations in that column may be overlooked.", "Inspect its cells and confirm the column should remain hidden."),
+    "external_link": ("The workbook links to another workbook.", "Results may change or break when that external file is unavailable or edited.", "Review the linked source and document the dependency."),
+    "volatile_formula": ("A formula uses a volatile or environment-dependent function.", "The value can change on recalculation or vary with the current environment.", "Confirm the recalculation behavior is intended and stable for this report."),
+    "unused_named_range": ("A defined name is not referenced by a formula.", "It may be stale configuration or an obsolete input.", "Remove the name or reconnect it to the intended formulas."),
 }
 
 def explain(key: str) -> dict[str, str]:
