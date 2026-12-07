@@ -9,6 +9,7 @@ import sys
 from pathlib import Path
 
 from . import __version__
+from .contracts import completeness, edge_case_suggestions, load_contract, suggested_questions
 from .engine import ProjectMindError, canonical_json, report_for, run
 
 
@@ -16,9 +17,26 @@ def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="projectmind", description="Measure evidence for a code change.")
     parser.add_argument("--version", action="version", version=__version__)
     subs = parser.add_subparsers(dest="command")
-    subs.add_parser("doctor", help="check local verification tools")
+    doctor = subs.add_parser("doctor", help="check local verification tools")
+    doctor.add_argument("--json", action="store_true")
     init = subs.add_parser("init", help="create local ProjectMind state")
     init.add_argument("--json", action="store_true")
+    contract = subs.add_parser("contract", help="create or check a change contract")
+    csub = contract.add_subparsers(dest="contract_action", required=True)
+    new = csub.add_parser("new")
+    new.add_argument("--id", default="CHG-001")
+    new.add_argument("--title", default="Describe this change")
+    new.add_argument("--json", action="store_true")
+    check = csub.add_parser("check")
+    check.add_argument("--file", default=".projectmind/contract.json")
+    check.add_argument("--json", action="store_true")
+    suggest = csub.add_parser("suggest")
+    suggest.add_argument("--file", default=".projectmind/contract.json")
+    suggest.add_argument("--json", action="store_true")
+    for name in ("brief", "plan"):
+        command = subs.add_parser(name)
+        command.add_argument("--file", default=".projectmind/contract.json")
+        command.add_argument("--json", action="store_true")
     verify = subs.add_parser("verify", help="report changed lines and current verification limits")
     verify.add_argument("--base", default="HEAD~1")
     verify.add_argument("--head", default="HEAD")
@@ -51,17 +69,45 @@ def main(argv: list[str] | None = None) -> int:
             tools = {"python": sys.version.split()[0], "git": shutil.which("git"), "pytest": shutil.which("pytest"),
                      "coverage": shutil.which("coverage"), "node": shutil.which("node"), "chromium": next((shutil.which(x) for x in ("chromium", "chromium-browser", "google-chrome") if shutil.which(x)), None), "ollama": shutil.which("ollama")}
             result = {"available": tools, "skipped": [f"{k}: unavailable; install {k} to enable related checks" for k, v in tools.items() if not v]}
-            print(canonical_json(result))
+            print(canonical_json(result), end="")
             return 0
         if args.command == "init":
             (root / ".projectmind" / "runs").mkdir(parents=True, exist_ok=True)
             result = {"state": ".projectmind", "schema_version": 1}
             print(canonical_json(result) if args.json else "Created .projectmind local state.")
             return 0
+        if args.command == "contract":
+            path = root / ".projectmind" / "contract.json"
+            if args.contract_action == "new":
+                path.parent.mkdir(parents=True, exist_ok=True)
+                payload = {"schema_version": 1, "id": args.id, "title": args.title, "why": "", "actors": [], "preserve": [], "rules": [], "out_of_scope": [], "allowed_paths": [], "allowed_dependencies": [], "criteria": [], "edge": [], "error_criteria": [], "open_questions": []}
+                path.write_text(canonical_json(payload), encoding="utf-8")
+                message = {"created": str(path), "status": "fill why, criteria and allowed_paths before start"}
+                print(canonical_json(message) if args.json else f"Created {path}; fill why, criteria and allowed_paths.")
+                return 0
+            data = load_contract(root / args.file)
+            if args.contract_action == "check":
+                result = completeness(data)
+                print(canonical_json(result) if args.json else canonical_json(result), end="" if args.json else "")
+                return 0 if result["valid"] else 2
+            if args.contract_action == "suggest":
+                result = {"questions": suggested_questions(data.get("title", ""), data.get("why", ""), data.get("criteria", [])), "edge_cases": edge_case_suggestions()}
+                print(canonical_json(result), end="")
+                return 0
+        if args.command in {"brief", "plan"}:
+            data = load_contract(root / args.file)
+            result = {"contract": data, "completeness": completeness(data), "required_evidence": [{"criterion": c.get("id"), "evidence": "one discriminating executable check"} for c in data.get("criteria", [])], "preserve_targets": data.get("preserve", [])}
+            print(canonical_json(result), end="")
+            return 0
         if args.command == "verify":
-            if not args.yes:
-                print("ProjectMind may execute this repository's tests, app and modified copies of its code. It is not a sandbox. Pass --yes to acknowledge this risk.", file=sys.stderr)
-                return 2
+            trusted = root / ".projectmind" / "trusted"
+            if not args.yes and not trusted.exists():
+                print("ProjectMind may execute this repository's tests, app and modified copies of its code. It is not a sandbox. Continue? [y/N] ", end="", file=sys.stderr, flush=True)
+                if sys.stdin.readline().strip().lower() not in {"y", "yes"}:
+                    print("Stopped. Run again with --yes in CI or confirm interactively.", file=sys.stderr)
+                    return 2
+            trusted.parent.mkdir(parents=True, exist_ok=True)
+            trusted.write_text("acknowledged\n", encoding="utf-8")
             diff_proc = run(["git", "diff", "--no-ext-diff", "--unified=0", f"{args.base}...{args.head}"], root, args.timeout)
             if diff_proc.returncode:
                 raise ProjectMindError(f"Cannot compare {args.base} to {args.head}: {diff_proc.stderr.strip() or 'git diff failed'}. Choose valid refs and inspect projectmind debug-bundle.")
