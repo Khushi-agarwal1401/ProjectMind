@@ -3,7 +3,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from projectmind.intelligence import analyze_impact, convention_drift, duplicate_functions, scan_repository
+from projectmind.intelligence import _conventions, _scan_python, analyze_impact, convention_drift, duplicate_functions, scan_repository
 
 
 class IntelligenceTests(unittest.TestCase):
@@ -47,10 +47,31 @@ class IntelligenceTests(unittest.TestCase):
             (root / "pkg" / "api.py").write_text("@get('/x')\ndef route():\n    return {'result': 1}\n", encoding="utf-8")
             knowledge = scan_repository(root)
             knowledge["conventions"]["response_envelopes"] = {"data,error": 3}
+            knowledge["conventions"]["dominant_response_envelope"] = {"value": "data,error", "count": 3, "total": 3, "share": 1.0}
             drift = convention_drift(knowledge, ["pkg/api.py"])
             self.assertEqual(drift[0]["kind"], "response_format_drift")
             duplicates = duplicate_functions(root, ["pkg/new.py"])
             self.assertEqual(duplicates["findings"][0]["duplicate_of"]["function"], "original")
+
+    def test_convention_dominance_threshold_pins_and_call_style_routes(self):
+        profile = _conventions({
+            "a": {"routes": [{"returned_keys": ["data", "error"]}], "raises": ["ApiError"]},
+            "b": {"routes": [{"returned_keys": ["data", "error"]}], "raises": ["ApiError"]},
+            "c": {"routes": [{"returned_keys": ["data", "error"]}], "raises": ["ApiError"]},
+            "d": {"routes": [{"returned_keys": ["result"]}], "raises": ["ValueError"]},
+            "e": {"routes": [{"returned_keys": ["result"]}], "raises": ["ValueError"]},
+        })
+        self.assertEqual(profile["dominant_response_envelope"]["value"], "data,error")
+        self.assertEqual(profile["dominant_response_envelope"]["share"], .6)
+        self.assertIsNone(_conventions({"a": {"routes": [{"returned_keys": ["data"]}], "raises": []}})["dominant_response_envelope"])
+        knowledge = {"conventions": profile, "pins": [{"key": "response_envelope_keys", "value": ["result"]}],
+                     "files": {"api.py": _scan_python("api.py", "def handler():\n    return {'data': 1, 'error': None}\napp.get('/x', handler)\n")}}
+        routes = knowledge["files"]["api.py"]["routes"]
+        self.assertEqual(routes[0]["path"], "/x")
+        self.assertEqual(routes[0]["returned_keys"], ["data", "error"])
+        drift = convention_drift(knowledge, ["api.py"])
+        self.assertEqual(drift[0]["kind"], "response_format_drift")
+        self.assertTrue(drift[0]["pinned"])
 
 
 if __name__ == "__main__":

@@ -311,6 +311,8 @@ def compare_tests(repo: Path, base: str, head: str, timeout: int = 120, max_muta
         changed = changed_lines(diff.stdout, after) if diff.returncode == 0 else {}
         changed_tests_result = run(["git", "diff", "--name-only", "--diff-filter=AMDT", f"{base}...{head}", "--", "tests"], repo)
         test_changes = changed_tests_result.stdout.splitlines() if changed_tests_result.returncode == 0 else []
+        changed_files_result = run(["git", "diff", "--name-only", f"{base}...{head}"], repo)
+        changed_files = changed_files_result.stdout.splitlines() if changed_files_result.returncode == 0 else sorted(changed)
         selected = [name for name in test_changes if name.endswith(".py") and (after / name).is_file()]
         for item in test_paths or []:
             candidate = Path(item)
@@ -479,11 +481,14 @@ def compare_tests(repo: Path, base: str, head: str, timeout: int = 120, max_muta
         integrity = analyze_integrity(repo, after, diff.stdout, contract, base_tree=before, selected_tests=selected) if diff.returncode == 0 else {"flags": [], "accountability": {"ratio": None, "unaccounted_lines": []}}
         if diff.returncode == 0:
             from .intelligence import convention_drift, duplicate_functions, scan_repository
-            changed_files = sorted(changed)
             base_knowledge = scan_repository(before, before / ".projectmind" / "knowledge.json")
             head_knowledge = scan_repository(after, after / ".projectmind" / "knowledge.json")
             profile = dict(head_knowledge)
             profile["conventions"] = base_knowledge.get("conventions", {})
+            profile["pins"] = list(profile.get("pins", []))
+            for key, value in (contract or {}).get("conventions", {}).items():
+                if key in {"response_envelope_keys", "response_envelope", "error_classes", "error_style"}:
+                    profile["pins"].append({"key": key, "value": value})
             drift_flags = convention_drift(profile, changed_files)
             duplicate_result = duplicate_functions(after, set(changed_files))
             integrity["flags"].extend(drift_flags)
@@ -498,7 +503,14 @@ def compare_tests(repo: Path, base: str, head: str, timeout: int = 120, max_muta
                                                "explanation": "A selected test references a criterion id that is absent from the approved contract."})
         weakening = test_weakening(before, after, test_changes)
         integrity["flags"].extend(weakening)
+        if diff.returncode == 0:
+            from .intelligence import analyze_impact
+            impact = analyze_impact(head_knowledge, changed_files)
+            conventions = {"profile": base_knowledge.get("conventions", {}), "drift": drift_flags}
+        else:
+            impact, conventions = None, None
         return {"base": base_run, "head": head_run, "changed_lines": {name: sorted(lines) for name, lines in sorted(changed.items())},
                 "preserved_behavior": {"status": preserved_run["status"], "failures": behavior_changed},
                 "selected_test_files": selected, "tests": classifications, "regressions": regressions, "coverage": coverage,
-                "coverage_by_test": coverage_by_test, "mutation": mutation_result, "integrity": integrity, "criteria": criteria_results, "flaky_tests": sorted(flaky)}
+                "coverage_by_test": coverage_by_test, "mutation": mutation_result, "integrity": integrity, "criteria": criteria_results, "flaky_tests": sorted(flaky),
+                "impact": impact, "conventions": conventions}

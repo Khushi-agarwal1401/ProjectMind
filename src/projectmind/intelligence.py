@@ -39,6 +39,11 @@ def _decorator_name(node: ast.expr) -> str:
 
 def _scan_python(path: str, source: str) -> dict[str, Any]:
     tree = ast.parse(source, filename=path)
+    handler_keys = {node.name: sorted({key.value for child in ast.walk(node) if isinstance(child, ast.Dict)
+                                       for key in child.keys if isinstance(key, ast.Constant) and isinstance(key.value, str)})
+                    for node in ast.walk(tree) if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))}
+    decorator_calls = {decorator for function in ast.walk(tree) if isinstance(function, (ast.FunctionDef, ast.AsyncFunctionDef))
+                       for decorator in function.decorator_list if isinstance(decorator, ast.Call)}
     imports: set[str] = set()
     public: list[dict[str, Any]] = []
     routes: list[dict[str, Any]] = []
@@ -70,6 +75,12 @@ def _scan_python(path: str, source: str) -> dict[str, Any]:
                 raises.add(exception.id)
             elif isinstance(exception, ast.Attribute):
                 raises.add(exception.attr)
+        elif isinstance(node, ast.Call) and node not in decorator_calls and isinstance(node.func, ast.Attribute) and node.func.attr.lower() in {"route", "get", "post", "put", "patch", "delete"}:
+            if node.args and isinstance(node.args[0], ast.Constant) and isinstance(node.args[0].value, str):
+                handler = node.args[1].id if len(node.args) > 1 and isinstance(node.args[1], ast.Name) else None
+                routes.append({"method": node.func.attr.upper() if node.func.attr.lower() != "route" else "ROUTE",
+                               "path": node.args[0].value, "handler": handler,
+                               "returned_keys": handler_keys.get(handler, [])})
     return {"module": _module(path), "depends_on": sorted(imports), "public": sorted(public, key=lambda v: (v["line"], v["name"])),
             "routes": routes, "raises": sorted(raises), "rules": rules}
 
@@ -167,7 +178,16 @@ def _conventions(modules: dict[str, Any]) -> dict[str, Any]:
                 envelopes[label] = envelopes.get(label, 0) + 1
         for error in record.get("raises", []):
             errors[error] = errors.get(error, 0) + 1
-    return {"response_envelopes": dict(sorted(envelopes.items())), "error_styles": dict(sorted(errors.items()))}
+    def dominant(counts: dict[str, int]) -> dict[str, Any] | None:
+        if not counts:
+            return None
+        value, count = min(counts.items(), key=lambda item: (-item[1], item[0]))
+        total = sum(counts.values())
+        if count < 3 or count / total < .6:
+            return None
+        return {"value": value, "count": count, "total": total, "share": count / total}
+    return {"response_envelopes": dict(sorted(envelopes.items())), "error_styles": dict(sorted(errors.items())),
+            "dominant_response_envelope": dominant(envelopes), "dominant_error_style": dominant(errors)}
 
 
 def analyze_impact(knowledge: dict[str, Any], changed_files: list[str]) -> dict[str, Any]:
@@ -270,10 +290,19 @@ def duplicate_functions(root: Path, changed_files: list[str], limit: int = 2000)
 def convention_drift(knowledge: dict[str, Any], changed_files: list[str]) -> list[dict[str, Any]]:
     """Compare changed API/error facts to the repository's dominant profile."""
     counts = knowledge.get("conventions", {})
-    envelope_counts = counts.get("response_envelopes", {})
-    error_counts = counts.get("error_styles", {})
-    dominant_envelope = max(envelope_counts, key=envelope_counts.get) if envelope_counts else None
-    dominant_error = max(error_counts, key=error_counts.get) if error_counts else None
+    pins = knowledge.get("pins", [])
+    pinned = {str(item.get("key", "")): (",".join(str(value) for value in item["value"]) if isinstance(item.get("value"), list) else str(item.get("value", "")))
+              for item in pins if isinstance(item, dict)}
+    dominant_envelope = pinned.get("response_envelope_keys") or pinned.get("response_envelope")
+    if dominant_envelope and "," in dominant_envelope:
+        dominant_envelope = ",".join(sorted(value.strip() for value in dominant_envelope.split(",") if value.strip()))
+    dominant_error = pinned.get("error_classes") or pinned.get("error_style")
+    envelope_profile = counts.get("dominant_response_envelope")
+    error_profile = counts.get("dominant_error_style")
+    if not dominant_envelope and envelope_profile:
+        dominant_envelope = envelope_profile["value"]
+    if not dominant_error and error_profile:
+        dominant_error = error_profile["value"]
     flags = []
     for path in changed_files:
         record = knowledge.get("files", {}).get(path, {})
@@ -281,9 +310,12 @@ def convention_drift(knowledge: dict[str, Any], changed_files: list[str]) -> lis
             keys = ",".join(route.get("returned_keys") or [])
             if dominant_envelope and keys and keys != dominant_envelope:
                 flags.append({"kind": "response_format_drift", "severity": "medium", "file": path,
-                              "route": route.get("path"), "observed": keys, "dominant": dominant_envelope})
+                              "route": route.get("path"), "observed": keys, "dominant": dominant_envelope,
+                              "pinned": bool(pinned.get("response_envelope_keys") or pinned.get("response_envelope")),
+                              "profile": envelope_profile})
         for error in record.get("raises", []):
             if dominant_error and error != dominant_error:
                 flags.append({"kind": "error_style_drift", "severity": "low", "file": path,
-                              "observed": error, "dominant": dominant_error})
+                              "observed": error, "dominant": dominant_error,
+                              "pinned": bool(pinned.get("error_classes") or pinned.get("error_style")), "profile": error_profile})
     return flags

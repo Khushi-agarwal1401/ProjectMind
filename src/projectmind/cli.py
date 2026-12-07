@@ -23,7 +23,7 @@ from .claims import analyze_claims, reliability_ledger
 from .probe import adversarial_probe
 from .diagnostics import create_debug_bundle, sqlite_backup
 from .spreadsheet import audit_sheet
-from .engine import ProjectMindError, canonical_json, gate, grade_evidence, report_for, run, sha256
+from .engine import ProjectMindError, canonical_json, changed_lines, gate, grade_evidence, report_for, run, sha256
 from .explanations import CATALOG, explain
 from .verification import compare_behavior_checks, compare_tests
 
@@ -444,6 +444,8 @@ def main(argv: list[str] | None = None) -> int:
                 pins.append({"key": key.strip(), "value": value.strip()})
             if args.pin:
                 pins_path.write_text(canonical_json(pins), encoding="utf-8")
+                knowledge["pins"] = pins
+                (root / ".projectmind" / "knowledge.json").write_text(canonical_json(knowledge), encoding="utf-8")
             result = {"knowledge": str(root / ".projectmind" / "knowledge.json"), "file_count": len(knowledge["files"]),
                       "module_count": len(knowledge["modules"]), "conventions": knowledge["conventions"],
                       "pins": pins, "not_extracted": knowledge["not_extracted"]}
@@ -457,7 +459,7 @@ def main(argv: list[str] | None = None) -> int:
                 diff = run(["git", "diff", "--no-ext-diff", "--unified=0", f"{args.base}...{args.head}"], root)
                 if diff.returncode:
                     raise ProjectMindError(f"Cannot build impact plan from {args.base} to {args.head}: {diff.stderr.strip()}. Choose valid refs.")
-                changed = sorted(report_for(diff.stdout)["changed_lines"])
+                changed = sorted(changed_lines(diff.stdout, root))
                 result["impact"] = analyze_impact(knowledge, changed)
                 result["conventions"] = {"profile": knowledge["conventions"], "drift": convention_drift(knowledge, changed)}
                 result["duplicates"] = duplicate_functions(root, changed)
