@@ -18,6 +18,7 @@ from .checks import check_lock_status, generate_checks, lock_checks
 from .intelligence import analyze_impact, convention_drift, duplicate_functions, scan_repository
 from .review import evidence_backed, review_queue
 from .claims import analyze_claims, reliability_ledger
+from .probe import adversarial_probe
 from .engine import ProjectMindError, canonical_json, gate, report_for, run, sha256
 from .explanations import CATALOG, explain
 from .verification import compare_tests
@@ -110,6 +111,11 @@ def _parser() -> argparse.ArgumentParser:
     serve.add_argument("--host", default="127.0.0.1")
     serve.add_argument("--port", type=int, default=8765)
     serve.add_argument("--database", default=".projectmind/projectmind.sqlite3")
+    probe = subs.add_parser("probe", help="replay common browser input edge cases")
+    probe.add_argument("url")
+    probe.add_argument("--out", default=None)
+    probe.add_argument("--yes", action="store_true", help="acknowledge that the probe may submit forms")
+    probe.add_argument("--allow-remote", action="store_true")
     return parser
 
 
@@ -450,6 +456,15 @@ def main(argv: list[str] | None = None) -> int:
             except ImportError as exc:
                 raise ProjectMindError("The local API needs FastAPI and Uvicorn. Install projectmind[web] and retry.") from exc
             uvicorn.run(create_app(root / args.database), host=args.host, port=args.port, log_level="info")
+            return 0
+        if args.command == "probe":
+            run_id = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
+            destination = _repo_file(root, args.out, "Probe output") if args.out else root / ".projectmind" / "probes" / run_id
+            result = adversarial_probe(args.url, destination / "evidence", allow_remote=args.allow_remote, acknowledged=args.yes)
+            result["run_id"] = run_id
+            destination.mkdir(parents=True, exist_ok=True)
+            (destination / "probe.json").write_text(canonical_json(result), encoding="utf-8")
+            print(canonical_json(result), end="")
             return 0
         if args.command == "claims":
             reports = _stored_reports(root)
