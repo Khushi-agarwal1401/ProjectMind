@@ -77,7 +77,7 @@ def write_contract(path: Path, contract: dict[str, Any]) -> None:
     path.write_text(content, encoding="utf-8")
 
 
-def completeness(contract: dict[str, Any]) -> dict[str, Any]:
+def completeness(contract: dict[str, Any], require_resolved_questions: bool = False) -> dict[str, Any]:
     errors: list[str] = []
     warnings: list[str] = []
     if not str(contract.get("why", "")).strip():
@@ -112,7 +112,8 @@ def completeness(contract: dict[str, Any]) -> dict[str, Any]:
     if not contract.get("out_of_scope"):
         warnings.append("CC-7 out_of_scope is empty")
     if contract.get("open_questions"):
-        errors.append("CC-8 open_questions are not empty")
+        message = "CC-8 open_questions are not empty"
+        (errors if require_resolved_questions else warnings).append(message)
     return {"valid": not errors, "errors": errors, "warnings": warnings}
 
 
