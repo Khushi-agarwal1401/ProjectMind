@@ -17,6 +17,7 @@ from .contracts import completeness, dump_contract, edge_case_suggestions, load_
 from .checks import check_lock_status, generate_checks, lock_checks
 from .intelligence import analyze_impact, convention_drift, duplicate_functions, scan_repository
 from .review import evidence_backed, review_queue
+from .claims import analyze_claims, reliability_ledger
 from .engine import ProjectMindError, canonical_json, gate, report_for, run, sha256
 from .explanations import CATALOG, explain
 from .verification import compare_tests
@@ -81,6 +82,8 @@ def _parser() -> argparse.ArgumentParser:
     verify.add_argument("--reruns", type=int, default=1)
     verify.add_argument("--max-mutants", type=int, default=30)
     verify.add_argument("--no-mutation", action="store_true")
+    verify.add_argument("--agent", default="manual")
+    verify.add_argument("--claims-file", default=None)
     demo = subs.add_parser("demo", help="run a deterministic offline example")
     demo.add_argument("name", choices=("weak", "strong", "drift"))
     demo.add_argument("--json", action="store_true")
@@ -96,6 +99,13 @@ def _parser() -> argparse.ArgumentParser:
     search = subs.add_parser("search", help="search stored contracts and reports")
     search.add_argument("query")
     search.add_argument("--json", action="store_true")
+    claims = subs.add_parser("claims", help="compare an agent summary with measured evidence")
+    claims.add_argument("source", help="summary text or a repository-relative file path")
+    claims.add_argument("--file", action="store_true", help="read source as a repository file")
+    claims.add_argument("--run", default=None, help="run id to compare; defaults to the latest stored report")
+    claims.add_argument("--json", action="store_true")
+    ledger = subs.add_parser("ledger", help="summarize agent claims and verification trends")
+    ledger.add_argument("--json", action="store_true")
     return parser
 
 
@@ -116,6 +126,9 @@ def _write_report(outdir: Path, report: dict) -> None:
     lines.extend(["", "## Findings", ""])
     for flag in report.get("flags", []):
         lines.append(f"- **{flag.get('severity', 'info')} · {flag.get('kind', 'finding')}** {flag.get('explanation', '')}")
+    lines.extend(["", "## Agent claims", ""])
+    for claim in (report.get("claims") or {}).get("claims", []):
+        lines.append(f"- **{claim.get('status')} · {claim.get('category')}** {claim.get('text')} Evidence: {claim.get('evidence')}")
     lines.extend(["", "## Explanations", ""])
     for key, item in sorted(report.get("explanations", {}).items()):
         lines.append(f"- **{key}:** {item.get('meaning', '')} {item.get('why_it_matters', '')} Next: {item.get('next_step', '')}")
@@ -145,6 +158,16 @@ def _current_commit(root: Path) -> str:
     if proc.returncode:
         raise ProjectMindError(f"Cannot identify current Git commit: {proc.stderr.strip()}. Commit changes or choose a valid repository.")
     return proc.stdout.strip()
+
+
+def _repo_file(root: Path, value: str, purpose: str) -> Path:
+    candidate = Path(value)
+    if candidate.is_absolute() or ".." in candidate.parts:
+        raise ProjectMindError(f"{purpose} must be a repository-relative path without '..'.")
+    resolved_root, resolved = root.resolve(), (root / candidate).resolve()
+    if resolved != resolved_root and resolved_root not in resolved.parents:
+        raise ProjectMindError(f"{purpose} must stay inside the repository, including through symlinks.")
+    return resolved
 
 
 def _demo(name: str, destination: Path) -> dict:
@@ -410,6 +433,23 @@ def main(argv: list[str] | None = None) -> int:
                         "head": item.get("head"), "trust_grade": item.get("trust_grade"), "gate": (item.get("gate") or {}).get("verdict"), "report": item.get("report_path")} for item in reports]
             print(canonical_json(entries), end="")
             return 0
+        if args.command == "ledger":
+            result = reliability_ledger(_stored_reports(root))
+            print(canonical_json(result), end="")
+            return 0
+        if args.command == "claims":
+            reports = _stored_reports(root)
+            selected = [item for item in reports if not args.run or item.get("run_id") == args.run]
+            if not selected:
+                raise ProjectMindError("No stored report matches that run. Run projectmind verify first.")
+            report = max(selected, key=lambda item: item.get("created_at", ""))
+            if args.file:
+                summary = _repo_file(root, args.source, "Claims file").read_text(encoding="utf-8")
+            else:
+                summary = args.source
+            result = {"run_id": report.get("run_id"), **analyze_claims(summary, report)}
+            print(canonical_json(result), end="")
+            return 0
         if args.command == "search":
             query = args.query.casefold()
             state = root / ".projectmind"
@@ -481,8 +521,11 @@ def main(argv: list[str] | None = None) -> int:
             report["base_ref"], report["head_ref"] = args.base, args.head
             report["base"] = base_commit.stdout.strip()
             report["head"] = head_commit.stdout.strip()
+            changed_files = run(["git", "diff", "--name-only", f"{args.base}...{args.head}"], root, args.timeout)
+            report["changed_files"] = changed_files.stdout.splitlines() if changed_files.returncode == 0 else sorted(report["changed_lines"])
             report["run_id"] = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
             report["created_at"] = datetime.now(timezone.utc).isoformat()
+            report["agent"] = args.agent
             test_evidence = compare_tests(root, args.base, args.head, args.timeout, max_mutants=max(0, args.max_mutants), mutation=not args.no_mutation, test_paths=args.tests, contract=contract_info, reruns=max(0, args.reruns))
             report["tests"] = test_evidence
             report["coverage"] = test_evidence["coverage"]
@@ -491,6 +534,8 @@ def main(argv: list[str] | None = None) -> int:
             report["criteria"] = test_evidence["criteria"]
             report["integrity"] = test_evidence["integrity"]
             report["accountability"] = test_evidence["integrity"]["accountability"]
+            if args.claims_file:
+                report["claims"] = analyze_claims(_repo_file(root, args.claims_file, "Claims file").read_text(encoding="utf-8"), report)
             report["flags"] = list(test_evidence["integrity"]["flags"])
             for name in test_evidence["preserved_behavior"]["failures"]:
                 severity = "medium" if contract_info and any(name.split("::")[-1] in str(x) for x in contract_info.get("preserve", [])) else "high"
@@ -517,7 +562,7 @@ def main(argv: list[str] | None = None) -> int:
                 trust = "Medium"
             report["trust_grade"] = trust
             if contract_info:
-                report["contract"] = {"id": contract_info.get("id"), "completeness": completeness(contract_info)}
+                report["contract"] = {"id": contract_info.get("id"), "allowed_paths": contract_info.get("allowed_paths", []), "completeness": completeness(contract_info)}
             ident = str(contract_info.get("id", "contract")) if contract_info else "contract"
             safe_ident = "".join(ch if ch.isalnum() or ch in "._-" else "_" for ch in ident)
             check_dir = root / ".projectmind" / "checks" / (safe_ident if safe_ident not in {"", ".", ".."} else "contract")
