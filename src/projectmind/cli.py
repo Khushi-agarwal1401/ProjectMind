@@ -2,7 +2,9 @@
 from __future__ import annotations
 
 import argparse
+import contextlib
 import html
+import io
 import json
 import shutil
 import sys
@@ -127,6 +129,13 @@ def _parser() -> argparse.ArgumentParser:
     sheet.add_argument("file")
     sheet.add_argument("--source", default=None)
     sheet.add_argument("--out", default=None)
+    ci = subs.add_parser("ci", help="verify a change and fail unless its configured gate passes")
+    ci.add_argument("--base", default="HEAD~1")
+    ci.add_argument("--head", default="HEAD")
+    ci.add_argument("--min-grade", choices=("High", "Medium", "Low", "Unverified"), default="High")
+    ci.add_argument("--timeout", type=int, default=120)
+    ci.add_argument("--max-mutants", type=int, default=30)
+    ci.add_argument("--no-mutation", action="store_true")
     return parser
 
 
@@ -507,6 +516,24 @@ def main(argv: list[str] | None = None) -> int:
                 return 2
             print(canonical_json(result), end="")
             return 0
+        if args.command == "ci":
+            verify_args = ["verify", "--base", args.base, "--head", args.head, "--yes", "--timeout", str(args.timeout),
+                           "--max-mutants", str(args.max_mutants), "--json"]
+            if args.no_mutation:
+                verify_args.append("--no-mutation")
+            output = io.StringIO()
+            with contextlib.redirect_stdout(output):
+                code = main(verify_args)
+            if code:
+                print(output.getvalue(), end="")
+                return code
+            report = json.loads(output.getvalue())
+            rank = {"Unverified": 0, "Low": 1, "Medium": 2, "High": 3}
+            passed = report["gate"]["verdict"] == "PASS" and rank.get(report["trust_grade"], -1) >= rank[args.min_grade]
+            result = {"run_id": report["run_id"], "trust_grade": report["trust_grade"], "gate": report["gate"],
+                      "report": str(root / ".projectmind" / "runs" / report["run_id"] / "report.html"), "passed": passed}
+            print(canonical_json(result), end="")
+            return 0 if passed else 1
         if args.command == "claims":
             reports = _stored_reports(root)
             selected = [item for item in reports if not args.run or item.get("run_id") == args.run]
