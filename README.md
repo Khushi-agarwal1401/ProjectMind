@@ -10,6 +10,14 @@ python -m pip install .
 
 Optional features: `python -m pip install '.[web]'` starts the local workspace UI/API; `python -m pip install '.[spreadsheet]'` enables Excel auditing; `python -m pip install '.[mcp]'` enables the read-only MCP server. Python 3.11 or newer is required. `projectmind doctor` lists missing tools and install commands.
 
+### Coding-agent skill
+
+Install the ProjectMind skill with the [Skills CLI](https://github.com/vercel-labs/skills):
+
+```sh
+npx skills add Khushi-agarwal1401/ProjectMind --skill projectmind
+```
+
 ## Three-command quickstart
 
 ```sh
