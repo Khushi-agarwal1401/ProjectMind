@@ -56,10 +56,14 @@ def _pytest(snapshot: Path, timeout: int) -> dict[str, Any]:
         return {"status": "skipped", "reason": "repository has no tests directory", "cases": {}}
     junit = snapshot / ".projectmind-junit.xml"
     env = {"PATH": os.environ.get("PATH", ""), "PYTHONDONTWRITEBYTECODE": "1", "PYTHONIOENCODING": "utf-8", "PYTHONPATH": str(snapshot / "src") + os.pathsep + str(snapshot)}
+    executable = shutil.which("pytest")
+    command = ([executable, "-q", f"--junitxml={junit}", "tests"] if executable else [sys.executable, "-m", "pytest", "-q", f"--junitxml={junit}", "tests"])
     try:
-        proc = subprocess.run([sys.executable, "-m", "pytest", "-q", f"--junitxml={junit}", "tests"], cwd=snapshot, env=env, text=True, capture_output=True, timeout=timeout, check=False)
+        proc = subprocess.run(command, cwd=snapshot, env=env, text=True, capture_output=True, timeout=timeout, check=False)
     except subprocess.TimeoutExpired:
         return {"status": "timed_out", "reason": f"pytest exceeded {timeout}s", "cases": {}}
+    if "No module named pytest" in proc.stderr:
+        return {"status": "cannot_run", "reason": "pytest is not installed in the available Python environment; install pytest and retry", "cases": {}, "output": proc.stderr[-2000:]}
     cases: dict[str, str] = {}
     if junit.exists():
         try:

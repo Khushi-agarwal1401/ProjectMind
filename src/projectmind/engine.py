@@ -149,7 +149,7 @@ def report_for(diff: str = "", contract: dict[str, Any] | None = None) -> dict[s
             "mutation": {"kill_rate": None, "survivors": []}, "trust_grade": trust,
             "gate": {"verdict": verdict, "reasons": reasons}, "flags": [],
             "explanations": {k: explain(k) for k in (trust, verdict)},
-            "limits": ["No tests are run by the report builder.", "Mutation survivors may be equivalent mutants.", "Coverage is line level only."]}
+            "limits": ["The report builder does not execute tests itself.", "Mutation survivors may be equivalent mutants.", "Coverage is line level only."]}
 
 
 def canonical_json(data: Any) -> str:

@@ -119,7 +119,12 @@ def main(argv: list[str] | None = None) -> int:
             report["tests"] = test_evidence
             if test_evidence["regressions"] or test_evidence["head"]["status"] == "failed":
                 report["trust_grade"] = "Broken"
-            report["gate"] = {"verdict": "BLOCK", "reasons": ["a regression or test failure exists"]} if report["trust_grade"] == "Broken" else report["gate"]
+                report["gate"] = {"verdict": "BLOCK", "reasons": ["a regression or test failure exists"]}
+                from .explanations import explain
+                report["explanations"]["Broken"] = explain("Broken")
+                report["explanations"]["BLOCK"] = explain("BLOCK")
+            if test_evidence["head"]["status"] == "cannot_run":
+                report["skipped_steps"] = [{"step": "pytest suite", "reason": test_evidence["head"]["reason"]}]
             report["skipped_steps"] = [
                 {"step": "changed-line coverage", "reason": "coverage.py is not installed or V5 is not connected"},
                 {"step": "fault injection", "reason": "mutation candidates are generated but not executed"},
