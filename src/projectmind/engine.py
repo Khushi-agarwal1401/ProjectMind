@@ -27,8 +27,8 @@ def run(argv: list[str], cwd: Path, timeout: int = 120) -> subprocess.CompletedP
         raise ProjectMindError(f"Command timed out after {timeout}s; inspect projectmind debug-bundle and increase --timeout.") from exc
 
 
-def changed_lines(diff: str) -> dict[str, set[int]]:
-    """Return added, nonblank, noncomment head line numbers from unified diff."""
+def changed_lines(diff: str, head_tree: Path | None = None) -> dict[str, set[int]]:
+    """Return added executable head lines; optionally exclude Python docstrings."""
     result: dict[str, set[int]] = {}
     filename: str | None = None
     head_line = 0
@@ -48,6 +48,21 @@ def changed_lines(diff: str) -> dict[str, set[int]]:
             head_line += 1
         elif line.startswith(" "):
             head_line += 1
+    if head_tree is not None:
+        for name, changed in result.items():
+            if not name.endswith(".py"):
+                continue
+            path = head_tree / name
+            try:
+                tree = ast.parse(path.read_text(encoding="utf-8"))
+            except (OSError, UnicodeDecodeError, SyntaxError):
+                continue
+            docstring_lines: set[int] = set()
+            for node in ast.walk(tree):
+                body = getattr(node, "body", None)
+                if body and isinstance(body[0], ast.Expr) and isinstance(body[0].value, ast.Constant) and isinstance(body[0].value.value, str):
+                    docstring_lines.update(range(body[0].lineno, body[0].end_lineno + 1))
+            changed.difference_update(docstring_lines)
     return {name: lines for name, lines in result.items() if lines}
 
 
@@ -115,7 +130,7 @@ def mutation_candidates(source: str, changed: set[int], limit: int = 30) -> list
             if segment:
                 add(node, "return_none", "return None")
     # Stable ordering and fixed cap make the selected set reproducible.
-    candidates.sort(key=lambda item: (item["line"], item["operator"], item["source"]))
+    candidates.sort(key=lambda item: (item["line"], item["start"], item["operator"], item["source"]))
     if len(candidates) <= limit:
         return candidates
     chooser = random.Random(1337)

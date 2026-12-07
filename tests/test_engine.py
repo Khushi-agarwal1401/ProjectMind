@@ -16,6 +16,28 @@ class EngineTests(unittest.TestCase):
 """
         self.assertEqual(changed_lines(diff), {"a.py": {2}})
 
+    def test_changed_lines_exclude_python_docstrings_when_head_is_available(self):
+        import tempfile
+        from pathlib import Path
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "a.py").write_text('''"""module docs
+second line"""
+def run():
+    """function docs"""
+    return 2
+''', encoding="utf-8")
+            diff = """--- a/a.py
++++ b/a.py
+@@ -0,0 +1,5 @@
++\"\"\"module docs
++second line\"\"\"
++def run():
++    \"\"\"function docs\"\"\"
++    return 2
+"""
+            self.assertEqual(changed_lines(diff, root), {"a.py": {3, 5}})
+
     def test_test_classification(self):
         self.assertEqual(classify_test("passed", "passed"), "non_discriminating")
         self.assertEqual(classify_test("import_error", "passed"), "weak_discriminating")

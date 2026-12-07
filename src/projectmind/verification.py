@@ -300,7 +300,7 @@ def compare_tests(repo: Path, base: str, head: str, timeout: int = 120, max_muta
         base_run = _pytest(before, timeout, trace=False)
         head_run = _pytest(after, timeout, trace=False)
         diff = run(["git", "diff", "--no-ext-diff", "--unified=0", f"{base}...{head}"], repo)
-        changed = changed_lines(diff.stdout) if diff.returncode == 0 else {}
+        changed = changed_lines(diff.stdout, after) if diff.returncode == 0 else {}
         changed_tests_result = run(["git", "diff", "--name-only", "--diff-filter=AMDT", f"{base}...{head}", "--", "tests"], repo)
         test_changes = changed_tests_result.stdout.splitlines() if changed_tests_result.returncode == 0 else []
         selected = [name for name in test_changes if name.endswith(".py") and (after / name).is_file()]
@@ -357,7 +357,7 @@ def compare_tests(repo: Path, base: str, head: str, timeout: int = 120, max_muta
             elif old == "passed" and new == "passed":
                 label = "non_discriminating"
             elif old in {"failed", "collection_error"} and new == "passed":
-                label = "weak_discriminating" if old == "collection_error" or reruns == 0 else "discriminating"
+                label = "weak_discriminating" if old == "collection_error" else "discriminating"
             elif old == "absent" and new == "passed":
                 label = "weak_discriminating"
             elif new in {"failed", "collection_error"}:
