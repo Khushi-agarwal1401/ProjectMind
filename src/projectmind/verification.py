@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import os
 import json
+import re
 import shutil
 import subprocess
 import sys
@@ -13,6 +14,7 @@ from pathlib import Path, PurePosixPath
 from typing import Any
 
 from .engine import ProjectMindError, changed_lines, mutation_candidates, run
+from .integrity import analyze_integrity, test_weakening
 
 
 def _snapshot(repo: Path, ref: str, target: Path) -> None:
@@ -92,10 +94,12 @@ def _pytest(snapshot: Path, timeout: int, trace: bool = True, target: str | None
         except ET.ParseError:
             pass
     status = "passed" if proc.returncode == 0 else ("no_tests" if proc.returncode == 5 else "failed")
-    return {"status": status, "exit_code": proc.returncode, "cases": cases, "coverage": coverage, "output": (proc.stdout + proc.stderr)[-8000:]}
+    summaries = [line.strip() for line in (proc.stdout + proc.stderr).splitlines() if re.search(r"\b(?:passed|failed|errors?|skipped|xfailed|xpassed)\b", line, re.I)]
+    return {"status": status, "exit_code": proc.returncode, "cases": cases, "coverage": coverage,
+            "summary": summaries[-1] if summaries else ("no tests ran" if status == "no_tests" else "pytest completed without a parseable summary")}
 
 
-def compare_tests(repo: Path, base: str, head: str, timeout: int = 120, max_mutants: int = 30, mutation: bool = True, test_paths: list[str] | None = None) -> dict[str, Any]:
+def compare_tests(repo: Path, base: str, head: str, timeout: int = 120, max_mutants: int = 30, mutation: bool = True, test_paths: list[str] | None = None, contract: dict[str, Any] | None = None) -> dict[str, Any]:
     """Run base and head test trees in temporary, read-only-to-audit-repo copies."""
     with tempfile.TemporaryDirectory(prefix="projectmind-") as temp:
         root = Path(temp)
@@ -104,12 +108,13 @@ def compare_tests(repo: Path, base: str, head: str, timeout: int = 120, max_muta
         after.mkdir()
         _snapshot(repo, base, before)
         _snapshot(repo, head, after)
-        _copy_changed_tests(repo, after, before, base, head)
         base_run = _pytest(before, timeout, trace=False)
         head_run = _pytest(after, timeout, trace=False)
         diff = run(["git", "diff", "--no-ext-diff", "--unified=0", f"{base}...{head}"], repo)
         changed = changed_lines(diff.stdout) if diff.returncode == 0 else {}
-        selected = [name for name in changed if name.startswith("tests/") and name.endswith(".py")]
+        changed_tests_result = run(["git", "diff", "--name-only", "--diff-filter=AMDT", f"{base}...{head}", "--", "tests"], repo)
+        test_changes = changed_tests_result.stdout.splitlines() if changed_tests_result.returncode == 0 else []
+        selected = [name for name in test_changes if name.endswith(".py") and (after / name).is_file()]
         for item in test_paths or []:
             candidate = Path(item)
             if candidate.is_absolute() or ".." in candidate.parts or not (after / candidate).is_file():
@@ -117,13 +122,16 @@ def compare_tests(repo: Path, base: str, head: str, timeout: int = 120, max_muta
             if item not in selected:
                 selected.append(item)
         selected.sort()
+        selected_base = root / "base-selected"
+        shutil.copytree(before, selected_base)
+        _copy_changed_tests(repo, after, selected_base, base, head)
         all_changed = {(str(repo / name), line) for name, lines in changed.items() for line in lines}
         hits = set()
         selected_before: dict[str, str] = {}
         selected_after: dict[str, str] = {}
         selected_coverage: dict[str, set[int]] = {}
         for filename in selected:
-            old_run = _pytest(before, timeout, trace=False, target=filename)
+            old_run = _pytest(selected_base, timeout, trace=False, target=filename)
             new_run = _pytest(after, timeout, trace=True, target=filename)
             selected_before.update(old_run.get("cases", {}))
             selected_after.update(new_run.get("cases", {}))
@@ -198,4 +206,17 @@ def compare_tests(repo: Path, base: str, head: str, timeout: int = 120, max_muta
             skip_reason = "no eligible mutants on changed Python source lines"
         mutation_result = {"considered": len(mutants), "killed": killed, "survivors": [item for item in mutants if item["status"] == "survived"],
                            "kill_rate": killed / len(mutants) if mutants else None, "skipped": bool(skip_reason), "reason": skip_reason, "results": mutants}
-        return {"base": base_run, "head": head_run, "selected_test_files": selected, "tests": classifications, "regressions": regressions, "coverage": coverage, "mutation": mutation_result}
+        preserved_root = root / "head-preserved"
+        shutil.copytree(after, preserved_root, ignore=shutil.ignore_patterns(".projectmind-junit*.xml", "__pycache__", ".pytest_cache"))
+        base_tests = before / "tests"
+        if base_tests.exists():
+            shutil.rmtree(preserved_root / "tests", ignore_errors=True)
+            shutil.copytree(base_tests, preserved_root / "tests")
+        preserved_run = _pytest(preserved_root, timeout, trace=False)
+        behavior_changed = sorted(name for name, result in preserved_run.get("cases", {}).items() if result == "failed")
+        integrity = analyze_integrity(repo, after, diff.stdout, contract, base_tree=before, selected_tests=selected) if diff.returncode == 0 else {"flags": [], "accountability": {"ratio": None, "unaccounted_lines": []}}
+        weakening = test_weakening(before, after, test_changes)
+        integrity["flags"].extend(weakening)
+        return {"base": base_run, "head": head_run, "preserved_behavior": {"status": preserved_run["status"], "failures": behavior_changed},
+                "selected_test_files": selected, "tests": classifications, "regressions": regressions, "coverage": coverage,
+                "mutation": mutation_result, "integrity": integrity}

@@ -27,6 +27,12 @@ class DemoTests(unittest.TestCase):
         self.assertEqual(report["trust_grade"], "High")
         self.assertEqual(report["gate"]["verdict"], "PASS")
 
+    def test_drift_demo_blocks_measured_integrity_findings(self):
+        report = self._run("drift")
+        kinds = {flag["kind"] for flag in report["flags"]}
+        self.assertTrue({"SEC-1", "test_weakened", "scope_drift", "new_dependency", "unrequested_public_api"} <= kinds)
+        self.assertEqual(report["gate"]["verdict"], "BLOCK")
+
 
 if __name__ == "__main__":
     unittest.main()

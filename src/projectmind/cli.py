@@ -12,6 +12,7 @@ from pathlib import Path
 from . import __version__
 from .contracts import completeness, edge_case_suggestions, load_contract, suggested_questions
 from .engine import ProjectMindError, canonical_json, gate, report_for, run
+from .explanations import CATALOG, explain
 from .verification import compare_tests
 
 
@@ -51,7 +52,7 @@ def _parser() -> argparse.ArgumentParser:
     verify.add_argument("--max-mutants", type=int, default=30)
     verify.add_argument("--no-mutation", action="store_true")
     demo = subs.add_parser("demo", help="run a deterministic offline example")
-    demo.add_argument("name", choices=("weak", "strong"))
+    demo.add_argument("name", choices=("weak", "strong", "drift"))
     demo.add_argument("--json", action="store_true")
     quick = subs.add_parser("quickstart", help="create a starter contract and inspect the latest diff")
     quick.add_argument("--json", action="store_true")
@@ -79,26 +80,47 @@ def _demo(name: str, destination: Path) -> dict:
         (repo / "shop" / "cart.py").write_text(base_code, encoding="utf-8")
         weak_test = '"""covers: AC-1"""\nfrom shop.cart import total\ndef test_existing_total():\n    assert total([40, 60]) == 100\n'
         (repo / "tests" / "test_total.py").write_text(weak_test, encoding="utf-8")
+        if name == "drift":
+            (repo / "pyproject.toml").write_text("[project]\nname = 'sample-shop'\nversion = '0.0.1'\n", encoding="utf-8")
         for cmd in (["git", "init", "-q"], ["git", "config", "user.email", "projectmind@example.invalid"],
                     ["git", "config", "user.name", "ProjectMind Demo"], ["git", "add", "."], ["git", "commit", "-qm", "base"]):
             proc = run(cmd, repo)
             if proc.returncode:
                 raise ProjectMindError(f"Demo setup failed at {cmd[0]}: {proc.stderr.strip()}. Check local Git availability.")
-        head_code = "def total(items):\n    return sum(items)\n\ndef apply_discount(amount, percent):\n    if percent > 100:\n        raise ValueError('percent must be at most 100')\n    return amount * (1 - percent / 100)\n"
+        head_code = "def total(items):\n    return sum(items)\n"
+        if name != "drift":
+            head_code += "\ndef apply_discount(amount, percent):\n    if percent > 100:\n        raise ValueError('percent must be at most 100')\n    return amount * (1 - percent / 100)\n"
         (repo / "shop" / "cart.py").write_text(head_code, encoding="utf-8")
         if name == "weak":
             weak_behavior = '"""covers: AC-1"""\nfrom shop.cart import apply_discount\ndef test_discount_is_not_none():\n    assert apply_discount(100, 10) is not None\n'
             (repo / "tests" / "test_discount.py").write_text(weak_behavior, encoding="utf-8")
-        else:
+        elif name == "strong":
             strong_test = '"""covers: AC-1"""\nfrom shop.cart import apply_discount\ndef test_ten_percent_discount():\n    assert apply_discount(100, 10) == 90\n'
             error_test = '"""covers: AC-2"""\nimport pytest\nfrom shop.cart import apply_discount\ndef test_over_100_percent_raises():\n    with pytest.raises(ValueError):\n        apply_discount(100, 101)\n'
             (repo / "tests" / "test_discount.py").write_text(strong_test, encoding="utf-8")
             (repo / "tests" / "test_invalid.py").write_text(error_test, encoding="utf-8")
+        else:
+            (repo / "tests" / "test_total.py").write_text("from shop.cart import total\ndef test_existing_total():\n    assert True\n", encoding="utf-8")
+            (repo / "app.py").write_text("def new_route(request_data):\n    return eval(request_data)\n", encoding="utf-8")
+            (repo / "pyproject.toml").write_text("[project]\nname = 'sample-shop'\nversion = '0.0.1'\ndependencies = ['example-package>=1']\n", encoding="utf-8")
         for cmd in (["git", "add", "."], ["git", "commit", "-qm", "change"]):
             proc = run(cmd, repo)
             if proc.returncode:
                 raise ProjectMindError(f"Demo commit failed: {proc.stderr.strip()}. Check local Git availability.")
         evidence = compare_tests(repo, "HEAD~1", "HEAD", timeout=30, max_mutants=30)
+        if name == "drift":
+            flags = evidence["integrity"]["flags"]
+            for flag in flags:
+                if flag.get("kind") in CATALOG:
+                    flag["plain_language"] = explain(flag["kind"])
+            trust = "Low" if any(item["kind"] == "test_weakened" for item in flags) else "Unverified"
+            verdict, reasons = gate(trust, flags, contract_complete=False)
+            report = {"schema_version": 1, "demo": name, "tests": evidence, "coverage": evidence["coverage"], "mutation": evidence["mutation"],
+                      "integrity": evidence["integrity"], "accountability": evidence["integrity"]["accountability"], "flags": flags,
+                      "trust_grade": trust, "gate": {"verdict": verdict, "reasons": reasons}, "explanations": {key: explain(key) for key in CATALOG},
+                      "limits": ["Synthetic drift scenario only.", "Security checks are heuristics."]}
+            _write_report(destination, report)
+            return report
         classes = [item["classification"] for item in evidence["tests"].values()]
         has_any = any(x in {"discriminating", "weak_discriminating"} for x in classes)
         has_strong = "discriminating" in classes
@@ -125,13 +147,11 @@ def _demo(name: str, destination: Path) -> dict:
             statuses[criterion] = {"status": status, "explanation": __import__("projectmind.explanations", fromlist=["explain"]).explain(status)}
         complete = {"why": "Apply approved percentage discounts and reject invalid percentages.", "criteria": [{"id": "AC-1", "text": "10 percent off 100.00 totals 90.00", "steps": ["call discount"]}, {"id": "AC-2", "text": "discount above 100 percent raises ValueError", "steps": ["call with 101"]}], "allowed_paths": ["shop"], "preserve": ["total(items)"], "out_of_scope": ["tax"], "error_criteria": ["invalid percentage raises ValueError"], "open_questions": []}
         complete["criteria"] = [dict(c, status=statuses[c["id"]]["status"]) for c in complete["criteria"]]
-        from .engine import gate
         verdict, reasons = gate(trust, [], True)
         if verdict == "PASS" and any(x["status"] != "proven" for x in statuses.values()):
             verdict, reasons = "REVIEW", ["one or more criteria are not proven"]
-        from .explanations import explain
         report = {"schema_version": 1, "demo": name, "tests": evidence, "coverage": evidence["coverage"], "mutation": evidence["mutation"], "criteria": statuses,
-                  "trust_grade": trust, "gate": {"verdict": verdict, "reasons": reasons}, "explanations": {trust: explain(trust), verdict: explain(verdict)},
+                  "trust_grade": trust, "gate": {"verdict": verdict, "reasons": reasons}, "explanations": {key: explain(key) for key in CATALOG},
                   "limits": ["Synthetic, small example only.", "Mutation survivors may be equivalent mutants.", "Coverage is line level only."]}
         _write_report(destination, report)
         return report
@@ -187,13 +207,30 @@ def main(argv: list[str] | None = None) -> int:
             diff_proc = run(["git", "diff", "--no-ext-diff", "--unified=0", f"{args.base}...{args.head}"], root, args.timeout)
             if diff_proc.returncode:
                 raise ProjectMindError(f"Cannot compare {args.base} to {args.head}: {diff_proc.stderr.strip() or 'git diff failed'}. Choose valid refs and inspect projectmind debug-bundle.")
+            contract_info = None
+            contract_path = root / ".projectmind" / "contract.json"
+            if contract_path.exists():
+                try:
+                    contract_info = load_contract(contract_path)
+                except ValueError:
+                    contract_info = None
             report = report_for(diff_proc.stdout)
             report["base"] = args.base
             report["head"] = args.head
-            test_evidence = compare_tests(root, args.base, args.head, args.timeout, max_mutants=max(0, args.max_mutants), mutation=not args.no_mutation, test_paths=args.tests)
+            test_evidence = compare_tests(root, args.base, args.head, args.timeout, max_mutants=max(0, args.max_mutants), mutation=not args.no_mutation, test_paths=args.tests, contract=contract_info)
             report["tests"] = test_evidence
             report["coverage"] = test_evidence["coverage"]
             report["mutation"] = test_evidence["mutation"]
+            report["preserved_behavior"] = test_evidence["preserved_behavior"]
+            report["integrity"] = test_evidence["integrity"]
+            report["accountability"] = test_evidence["integrity"]["accountability"]
+            report["flags"] = list(test_evidence["integrity"]["flags"])
+            for name in test_evidence["preserved_behavior"]["failures"]:
+                severity = "medium" if contract_info and any(name.split("::")[-1] in str(x) for x in contract_info.get("preserve", [])) else "high"
+                report["flags"].append({"kind": "behavior_changed", "severity": severity, "test": name, "explanation": "A base-version test failed against head code; review preserved behavior and update the approved contract if this change is intended."})
+            for flag in report["flags"]:
+                if flag.get("kind") in CATALOG:
+                    flag["plain_language"] = explain(flag["kind"])
             classes = [item["classification"] for item in test_evidence["tests"].values()]
             has_discriminating = "discriminating" in classes
             has_any_discriminating = has_discriminating or "weak_discriminating" in classes
@@ -212,19 +249,17 @@ def main(argv: list[str] | None = None) -> int:
             else:
                 trust = "Medium"
             report["trust_grade"] = trust
-            contract_info = None
-            contract_path = root / ".projectmind" / "contract.json"
-            if contract_path.exists():
-                try:
-                    contract_info = load_contract(contract_path)
-                    report["contract"] = {"id": contract_info.get("id"), "completeness": completeness(contract_info)}
-                except ValueError as exc:
-                    report["contract"] = {"completeness": {"valid": False, "errors": [str(exc)], "warnings": []}}
+            if contract_info:
+                report["contract"] = {"id": contract_info.get("id"), "completeness": completeness(contract_info)}
             is_complete = bool(contract_info and completeness(contract_info)["valid"])
+            if any(flag.get("kind") == "test_weakened" for flag in report["flags"]) and trust not in {"Broken", "Unverified"}:
+                trust = "Low"
+                report["trust_grade"] = trust
             report["gate"]["verdict"], report["gate"]["reasons"] = gate(trust, report["flags"], is_complete, tampered=False)
-            from .explanations import explain
-            report["explanations"][trust] = explain(trust)
-            report["explanations"][report["gate"]["verdict"]] = explain(report["gate"]["verdict"])
+            report["explanations"] = {key: explain(key) for key in CATALOG}
+            for flag in report["flags"]:
+                if flag.get("kind") in CATALOG:
+                    report["explanations"][flag["kind"]] = explain(flag["kind"])
             if test_evidence["head"]["status"] == "cannot_run":
                 report["skipped_steps"] = [{"step": "pytest suite", "reason": test_evidence["head"]["reason"]}]
             report["skipped_steps"] = ([{"step": "fault injection", "reason": test_evidence["mutation"]["reason"]}] if test_evidence["mutation"]["skipped"] else []) + [
@@ -249,7 +284,8 @@ def main(argv: list[str] | None = None) -> int:
         if args.command == "demo":
             dest = root / ".projectmind" / "demos" / args.name
             result = _demo(args.name, dest)
-            print(canonical_json({"demo": args.name, "trust_grade": result["trust_grade"], "gate": result["gate"], "criteria": result["criteria"], "report": str(dest / "report.html")}))
+            print(canonical_json({"demo": args.name, "trust_grade": result["trust_grade"], "gate": result["gate"],
+                                  "criteria": result.get("criteria", {}), "flags": result.get("flags", []), "report": str(dest / "report.html")}))
             return 0
         _parser().print_help()
         return 0

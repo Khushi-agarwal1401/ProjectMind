@@ -16,6 +16,19 @@ CATALOG = {
     "weakly_proven": ("Only weak evidence supports this criterion.", "The available check does not reliably distinguish the new behavior.", "Add a discriminating check."),
     "proven": ("A discriminating check passed consistently.", "The criterion has direct evidence against the baseline.", "Review its linked evidence."),
     "broken": ("A covering check fails on the new version.", "The required behavior currently fails.", "Fix it and rerun the check."),
+    "scope_drift": ("Changed code is outside the approved paths.", "The contract does not account for this part of the change.", "Approve the path in the contract or remove the out-of-scope edit."),
+    "SEC-1": ("Dynamic evaluation is used on a changed line.", "Untrusted input here could be executed as code.", "Remove dynamic evaluation or validate against a narrow, explicit allowlist."),
+    "SEC-2": ("A shell command is built or run with shell interpretation.", "Untrusted command text could run additional programs.", "Pass an argv list with shell disabled and validate each argument."),
+    "SEC-3": ("An unsafe deserializer is used on a changed line.", "Crafted input may execute code or construct unsafe objects.", "Use a safe deserializer and reject untrusted serialized objects."),
+    "SEC-4": ("A credential-like literal appears in changed code.", "A real secret could be exposed in source control.", "Move credentials to an environment variable or secret store and rotate the exposed value."),
+    "SEC-5": ("SQL appears to be assembled from formatted input.", "Input may change the meaning of the query.", "Use parameterized SQL placeholders."),
+    "SEC-6": ("TLS verification is disabled.", "A connection could accept an impersonated server.", "Enable certificate verification and configure a trusted certificate if needed."),
+    "maintainability": ("A changed function is long or complex.", "The number of paths makes defects harder to review.", "Split the function around clear behavior boundaries."),
+    "test_weakened": ("A test was weakened or removed in the change.", "The suite may pass because expected behavior is no longer checked.", "Restore the assertion or explain the behavior change in the approved contract."),
+    "behavior_changed": ("A base-version test fails against the new code.", "Existing behavior may have changed even if the new test passes.", "Review the failure and explicitly update the contract if the change is intended."),
+    "new_dependency": ("A new package dependency is present.", "It may add maintenance, distribution or policy cost that the contract did not approve.", "Add the dependency to allowed_dependencies or remove it."),
+    "unrequested_public_api": ("A new public symbol is not named by the contract or selected tests.", "It may broaden the change beyond the requested behavior.", "Remove it or add the symbol to the approved contract and checks."),
+    "unused_new_code": ("New code has no detected callers.", "It may be dead code or an unfinished feature.", "Remove it or add a real caller and a check."),
 }
 
 def explain(key: str) -> dict[str, str]:
