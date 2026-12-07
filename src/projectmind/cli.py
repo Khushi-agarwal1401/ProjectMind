@@ -9,6 +9,7 @@ import json
 import shutil
 import sys
 import tempfile
+import re
 from datetime import datetime, timezone
 from urllib.request import Request, urlopen
 from urllib.parse import urlparse
@@ -20,12 +21,13 @@ from .checks import check_lock_status, generate_checks, lock_checks
 from .intelligence import analyze_impact, convention_drift, duplicate_functions, scan_repository
 from .review import evidence_backed, review_queue
 from .claims import analyze_claims, reliability_ledger
+from .agents import CommandAdapter, ManualAdapter, checkpoint, feedback_for, new_loop_id, save_loop_record
 from .probe import adversarial_probe
 from .diagnostics import create_debug_bundle, sqlite_backup
 from .spreadsheet import audit_sheet
 from .engine import ProjectMindError, canonical_json, changed_lines, gate, grade_evidence, report_for, run, sha256
 from .explanations import CATALOG, explain
-from .verification import compare_behavior_checks, compare_tests
+from .verification import compare_behavior_checks, compare_tests, replay_contract_pages
 
 
 def _parser() -> argparse.ArgumentParser:
@@ -82,6 +84,7 @@ def _parser() -> argparse.ArgumentParser:
     verify.add_argument("--json", action="store_true")
     verify.add_argument("--yes", action="store_true", help="acknowledge repository code execution")
     verify.add_argument("--no-run-app", action="store_true")
+    verify.add_argument("--no-browser", action="store_true", help="skip adversarial browser replay")
     verify.add_argument("--timeout", type=int, default=120)
     verify.add_argument("--tests", nargs="*", default=None)
     verify.add_argument("--reruns", type=int, default=1)
@@ -111,6 +114,18 @@ def _parser() -> argparse.ArgumentParser:
     claims.add_argument("--json", action="store_true")
     ledger = subs.add_parser("ledger", help="summarize agent claims and verification trends")
     ledger.add_argument("--json", action="store_true")
+    loop = subs.add_parser("loop", help="run an isolated agent and feed verification findings back")
+    loop.add_argument("--file", default=".projectmind/contract.toml")
+    loop.add_argument("--base", default="HEAD")
+    loop.add_argument("--agent", default="manual")
+    loop.add_argument("--adapter", choices=("manual", "command"), default="manual")
+    loop.add_argument("--command", dest="agent_command", default=None, help="JSON argv template; supports {worktree}, {feedback}, {iteration}")
+    loop.add_argument("--iterations", type=int, default=3)
+    loop.add_argument("--timeout", type=int, default=1800)
+    loop.add_argument("--yes", action="store_true", help="acknowledge that the adapter may execute arbitrary repository code")
+    gh_action = subs.add_parser("gh-action", help="write a GitHub Actions workflow; does not commit it")
+    gh_action.add_argument("--out", default=".github/workflows/projectmind.yml")
+    gh_action.add_argument("--base", default="${{ github.event.pull_request.base.sha }}")
     serve = subs.add_parser("serve", help="start the local ProjectMind web API")
     serve.add_argument("--host", default="127.0.0.1")
     serve.add_argument("--port", type=int, default=8765)
@@ -136,7 +151,19 @@ def _parser() -> argparse.ArgumentParser:
     ci.add_argument("--timeout", type=int, default=120)
     ci.add_argument("--max-mutants", type=int, default=30)
     ci.add_argument("--no-mutation", action="store_true")
+    mcp = subs.add_parser("mcp", help="start the read-only ProjectMind MCP server over stdio")
     return parser
+
+
+def _mutation_rate(evidence: dict) -> float | None:
+    rate = evidence.get("kill_rate")
+    if isinstance(rate, (int, float)):
+        return float(rate)
+    javascript = evidence.get("javascript") or {}
+    score = javascript.get("score") if javascript.get("status") == "complete" else None
+    if isinstance(score, (int, float)):
+        return float(score) / 100 if score > 1 else float(score)
+    return None
 
 
 def _write_report(outdir: Path, report: dict) -> None:
@@ -172,6 +199,38 @@ def _write_report(outdir: Path, report: dict) -> None:
         lines.append(f"- {limit}")
     lines.append("")
     (outdir / "report.md").write_text("\n".join(lines), encoding="utf-8")
+
+
+def post_github_comment(report: dict, env: dict[str, str] | None = None) -> dict | None:
+    """Update one marked pull request comment when GitHub Actions context is available."""
+    context = env if env is not None else __import__("os").environ
+    token, repository, ref = context.get("GITHUB_TOKEN"), context.get("GITHUB_REPOSITORY"), context.get("GITHUB_REF", "")
+    match = re.fullmatch(r"refs/pull/(\d+)/merge", ref)
+    if not token or not repository or not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", repository) or not match:
+        return None
+    from .diagnostics import _scrub
+    run_url = context.get("GITHUB_SERVER_URL", "https://github.com") + "/" + repository + "/actions/runs/" + context.get("GITHUB_RUN_ID", "")
+    ratio = report.get("evidence_backed", {}).get("ratio")
+    ratio_text = f"{ratio:.1%}" if isinstance(ratio, (int, float)) else "unavailable"
+    body = _scrub("<!-- projectmind -->\n## ProjectMind verification\n\n" +
+                  f"**{report.get('gate', {}).get('verdict')} · {report.get('trust_grade')}** — evidence-backed lines: {ratio_text}\n\n" +
+                  "\n".join(f"- {item.get('score')}: {item.get('reason')}" for item in report.get("review_queue", [])[:5]) +
+                  f"\n\n[Run details]({run_url})")
+    api = "https://api.github.com/repos/" + repository + "/issues/" + match.group(1) + "/comments"
+    headers = {"Accept": "application/vnd.github+json", "Authorization": "Bearer " + token,
+               "User-Agent": "ProjectMind", "X-GitHub-Api-Version": "2022-11-28"}
+    try:
+        request = Request(api, headers=headers)
+        with urlopen(request, timeout=10) as response:
+            comments = json.loads(response.read().decode("utf-8"))
+        old = next((item for item in comments if "<!-- projectmind -->" in item.get("body", "")), None)
+        target = ("https://api.github.com/repos/" + repository + "/issues/comments/" + str(old["id"])) if old else api
+        request = Request(target, data=json.dumps({"body": body}).encode(), headers={**headers, "Content-Type": "application/json"},
+                          method="PATCH" if old else "POST")
+        with urlopen(request, timeout=10) as response:
+            return {"status": "updated" if old else "created", "http_status": response.status}
+    except Exception as exc:
+        return {"status": "failed", "reason": type(exc).__name__}
 
 
 def _stored_reports(root: Path) -> list[dict]:
@@ -295,7 +354,7 @@ def price_string(amount):
                 if flag.get("kind") in CATALOG:
                     flag["plain_language"] = explain(flag["kind"])
             trust = grade_evidence(evidence["head"]["status"], evidence["regressions"], bool(evidence["flaky_tests"]),
-                                   evidence["coverage"]["ratio"], evidence["mutation"]["kill_rate"],
+                                   evidence["coverage"]["ratio"], _mutation_rate(evidence["mutation"]),
                                    [item["classification"] for item in evidence["tests"].values()],
                                    weakened_tests=any(item["kind"] == "test_weakened" for item in flags))
             verdict, reasons = gate(trust, flags, contract_complete=False)
@@ -307,7 +366,7 @@ def price_string(amount):
             return report
         classes = [item["classification"] for item in evidence["tests"].values()]
         trust = grade_evidence(evidence["head"]["status"], evidence["regressions"], bool(evidence["flaky_tests"]),
-                               evidence["coverage"]["ratio"], evidence["mutation"]["kill_rate"], classes)
+                               evidence["coverage"]["ratio"], _mutation_rate(evidence["mutation"]), classes)
         statuses = {}
         tagged_modules = {}
         for test_file in (repo / "tests").glob("test_*.py"):
@@ -343,10 +402,116 @@ def main(argv: list[str] | None = None) -> int:
             tools = {"python": sys.version.split()[0], "git": shutil.which("git"), "pytest": shutil.which("pytest"),
                      "coverage": shutil.which("coverage"), "node": shutil.which("node"), "chromium": next((shutil.which(x) for x in ("chromium", "chromium-browser", "google-chrome") if shutil.which(x)), None), "ollama": shutil.which("ollama"),
                      "fastapi": module_available("fastapi"), "playwright": module_available("playwright"),
-                     "tree_sitter": module_available("tree_sitter"), "openpyxl": module_available("openpyxl"),
+                     "tree_sitter": module_available("tree_sitter"), "tree_sitter_javascript": module_available("tree_sitter_javascript"),
+                     "tree_sitter_typescript": module_available("tree_sitter_typescript"), "openpyxl": module_available("openpyxl"),
                      "mcp_sdk": module_available("mcp"), "stryker": shutil.which("stryker")}
             result = {"available": tools, "skipped": [f"{k}: unavailable; install {k} to enable related checks" for k, v in tools.items() if not v]}
             print(canonical_json(result), end="")
+            return 0
+        if args.command == "mcp":
+            from .mcp_server import create_server
+            try:
+                create_server(root).run(transport="stdio")
+            except RuntimeError as exc:
+                raise ProjectMindError(str(exc)) from exc
+            return 0
+        if args.command == "gh-action":
+            output = Path(args.out)
+            if output.is_absolute() or ".." in output.parts:
+                raise ProjectMindError("Workflow output must be a repository-relative path without '..'. Choose .github/workflows/projectmind.yml.")
+            if args.base != "${{ github.event.pull_request.base.sha }}" and not re.fullmatch(r"[A-Za-z0-9._/-]+", args.base):
+                raise ProjectMindError("Workflow base must be a Git ref or the default GitHub pull request base expression.")
+            destination = root / output
+            if destination.exists():
+                raise ProjectMindError(f"Workflow already exists at {output}; review it and choose another --out path.")
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            workflow = ("name: ProjectMind verification\n\non:\n  pull_request:\n  workflow_dispatch:\n\njobs:\n  verify:\n    runs-on: ubuntu-latest\n    permissions:\n      contents: read\n      pull-requests: write\n    steps:\n      - uses: actions/checkout@v4\n        with:\n          fetch-depth: 0\n      - uses: actions/setup-python@v5\n        with:\n          python-version: '3.12'\n      - run: python -m pip install .\n      - name: Verify change\n        env:\n          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}\n        run: projectmind ci --base \"" + args.base + "\" --head \"${{ github.sha }}\"\n")
+            destination.write_text(workflow, encoding="utf-8")
+            print(canonical_json({"workflow": str(output), "committed": False}), end="")
+            return 0
+        if args.command == "loop":
+            if args.adapter == "command" and not args.yes:
+                raise ProjectMindError("Command adapters execute arbitrary code. Review the command and pass --yes to acknowledge.")
+            if args.iterations < 1 or args.iterations > 5:
+                raise ProjectMindError("Loop iterations must be between 1 and 5.")
+            contract = load_contract(root / args.file)
+            completeness_result = completeness(contract, require_resolved_questions=True)
+            if not completeness_result["valid"]:
+                raise ProjectMindError("Cannot start the loop with an incomplete contract: " + "; ".join(completeness_result["errors"]))
+            approval_path = root / ".projectmind" / "approved.json"
+            approval = json.loads(approval_path.read_text(encoding="utf-8")) if approval_path.exists() else {}
+            if approval.get("contract_hash") != sha256(canonical_json(contract).encode("utf-8")):
+                raise ProjectMindError("The current contract is not approved. Review it, then run projectmind contract approve.")
+            if args.adapter == "command" and not args.agent_command:
+                raise ProjectMindError("Command adapter needs --command followed by an argv template.")
+            command_argv = None
+            if args.adapter == "command":
+                try:
+                    command_argv = json.loads(args.agent_command)
+                except json.JSONDecodeError as exc:
+                    raise ProjectMindError("--command must be a JSON array of argv strings; no shell is used.") from exc
+                if not isinstance(command_argv, list) or not command_argv or not all(isinstance(item, str) for item in command_argv):
+                    raise ProjectMindError("--command must be a non-empty JSON array of strings.")
+            base_check = run(["git", "rev-parse", "--verify", f"{args.base}^{{commit}}"], root)
+            if base_check.returncode:
+                raise ProjectMindError(f"Loop base {args.base!r} is not an available commit. Choose a commit and retry.")
+            loop_id = new_loop_id()
+            worktree = root / ".projectmind" / "worktrees" / ("loop-" + loop_id)
+            worktree.parent.mkdir(parents=True, exist_ok=True)
+            added = run(["git", "worktree", "add", "--detach", str(worktree), base_check.stdout.strip()], root)
+            if added.returncode:
+                raise ProjectMindError(f"Could not create loop worktree: {added.stderr.strip()}")
+            if args.adapter == "command":
+                adapter = CommandAdapter(command_argv, args.timeout)
+            else:
+                adapter = ManualAdapter()
+            record = {"loop_id": loop_id, "contract_id": contract.get("id"), "base": base_check.stdout.strip(),
+                      "agent": args.agent, "adapter": args.adapter, "iterations": []}
+            if args.adapter == "manual":
+                outcome = adapter.run(worktree, "Implement the approved contract in this isolated worktree, then commit your changes.", 1)
+                record["iterations"].append({"adapter": outcome, "status": "awaiting_manual_work", "worktree": str(worktree)})
+                record["record"] = str(save_loop_record(root, record))
+                print(canonical_json(record), end="")
+                return 0
+            feedback = "Implement the approved contract. Commit your changes when ready."
+            previous_tree = None
+            try:
+                for number in range(1, args.iterations + 1):
+                    outcome = adapter.run(worktree, feedback, number)
+                    head = checkpoint(worktree, f"ProjectMind loop {loop_id} iteration {number}")
+                    if head is None:
+                        record["iterations"].append({"adapter": outcome, "status": "no_progress"})
+                        break
+                    tree_result = run(["git", "rev-parse", f"{head}^{{tree}}"], worktree)
+                    tree_hash = tree_result.stdout.strip()
+                    if previous_tree == tree_hash:
+                        record["iterations"].append({"adapter": outcome, "head": head, "status": "no_progress"})
+                        break
+                    previous_tree = tree_hash
+                    output = io.StringIO()
+                    with contextlib.redirect_stdout(output):
+                        verify_code = main(["verify", "--base", base_check.stdout.strip(), "--head", head, "--yes", "--json", "--agent", args.agent])
+                    try:
+                        report = json.loads(output.getvalue())
+                    except json.JSONDecodeError:
+                        record["iterations"].append({"adapter": outcome, "head": head, "status": "verification_failed", "output": output.getvalue()[-2000:]})
+                        break
+                    iteration = {"adapter": outcome, "head": head, "verify_exit_code": verify_code,
+                                 "gate": report.get("gate", {}).get("verdict"), "trust_grade": report.get("trust_grade"),
+                                 "report": str(root / ".projectmind" / "runs" / report.get("run_id", "") / "report.json")}
+                    record["iterations"].append(iteration)
+                    if iteration["gate"] == "PASS":
+                        iteration["status"] = "passed"
+                        break
+                    if outcome["status"] == "timed_out" or number >= args.iterations:
+                        iteration["status"] = "stopped"
+                        break
+                    feedback = feedback_for(report)
+                    iteration["feedback"] = feedback
+            finally:
+                run(["git", "worktree", "remove", "--force", str(worktree)], root)
+            record["record"] = str(save_loop_record(root, record))
+            print(canonical_json(record), end="")
             return 0
         if args.command == "init":
             (root / ".projectmind" / "runs").mkdir(parents=True, exist_ok=True)
@@ -576,6 +741,7 @@ def main(argv: list[str] | None = None) -> int:
             passed = report["gate"]["verdict"] == "PASS" and rank.get(report["trust_grade"], -1) >= rank[args.min_grade]
             result = {"run_id": report["run_id"], "trust_grade": report["trust_grade"], "gate": report["gate"],
                       "report": str(root / ".projectmind" / "runs" / report["run_id"] / "report.html"), "passed": passed}
+            result["github_comment"] = post_github_comment(report)
             print(canonical_json(result), end="")
             return 0 if passed else 1
         if args.command == "claims":
@@ -673,7 +839,7 @@ def main(argv: list[str] | None = None) -> int:
             report["conventions"] = test_evidence.get("conventions")
             report["options"] = {"base": args.base, "head": args.head, "tests": args.tests, "timeout": args.timeout,
                                   "reruns": args.reruns, "max_mutants": args.max_mutants, "mutation": not args.no_mutation,
-                                  "agent": args.agent}
+                                  "agent": args.agent, "browser": not args.no_browser}
             report["changed_lines"] = test_evidence["changed_lines"]
             if not test_evidence["selected_test_files"]:
                 report["verification_reason"] = "no tests accompany this change"
@@ -706,6 +872,17 @@ def main(argv: list[str] | None = None) -> int:
             report["behavior_checks"] = {**check_status, "approved": approved_current}
             report["behavior_results"] = behavior_evidence
             report["behavior_evidence_dir"] = str(evidence_dir) if evidence_dir.exists() else None
+            if args.no_browser:
+                adversarial = {"status": "skipped", "reason": "browser replay disabled with --no-browser", "results": [], "findings": []}
+            elif not approved_current or check_status["tampered"]:
+                adversarial = {"status": "skipped", "reason": "current contract is not approved or checks are tampered", "results": [], "findings": []}
+            elif contract_info:
+                adversarial = replay_contract_pages(root, args.head, contract_info, evidence_dir, args.timeout)
+            else:
+                adversarial = {"status": "skipped", "reason": "no approved contract", "results": [], "findings": []}
+            report["adversarial"] = adversarial
+            report["adversarial_findings"] = adversarial.get("findings", [])
+            report["flags"].extend(adversarial.get("findings", []))
             for criterion_id, behavior in behavior_evidence["criteria"].items():
                 current = report["criteria"].get(criterion_id, {})
                 classification = behavior.get("classification")
@@ -749,7 +926,7 @@ def main(argv: list[str] | None = None) -> int:
             classes = [item["classification"] for item in test_evidence["tests"].values()]
             behavior_classes = [item.get("classification") for item in behavior_evidence["criteria"].values()]
             trust = grade_evidence(test_evidence["head"]["status"], test_evidence["regressions"], bool(test_evidence["flaky_tests"]),
-                                   test_evidence["coverage"]["ratio"], test_evidence["mutation"]["kill_rate"], classes, behavior_classes,
+                                   test_evidence["coverage"]["ratio"], _mutation_rate(test_evidence["mutation"]), classes, behavior_classes,
                                    weakened_tests=any(flag.get("kind") == "test_weakened" for flag in report["flags"]))
             report["trust_grade"] = trust
             if contract_info:
@@ -772,10 +949,14 @@ def main(argv: list[str] | None = None) -> int:
                 report["skipped_steps"].append({"step": "locked behavior checks", "reason": "checks have not been locked"})
             for item in behavior_evidence.get("skipped", []):
                 report["skipped_steps"].append({"step": "generated behavior checks", "reason": item.get("reason", "check not run")})
+            if adversarial.get("status") in {"skipped", "incomplete"}:
+                report["skipped_steps"].append({"step": "adversarial replay", "reason": adversarial.get("reason", "browser replay did not complete")})
             report["limits"].append("A passing test suite alone is not a verification pass; coverage and mutation evidence are missing.")
             report["evidence_backed"] = evidence_backed(report)
             report["review_queue"] = review_queue(report)
             target = root / args.out if args.out else root / ".projectmind" / "runs" / report["run_id"]
+            from .webhooks import deliver_report_events
+            report["webhooks"] = deliver_report_events(root, report)
             _write_report(target, report)
             if args.json:
                 print(canonical_json(report), end="")

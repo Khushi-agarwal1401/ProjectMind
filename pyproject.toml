@@ -14,6 +14,7 @@ license = {file = "LICENSE"}
 [project.optional-dependencies]
 # FastAPI provides the local OpenAPI REST layer; Uvicorn serves it on loopback.
 web = ["fastapi==0.142.2", "uvicorn==0.54.0"]
+mcp = ["mcp"]
 
 [project.scripts]
 projectmind = "projectmind.cli:main"
