@@ -60,9 +60,17 @@ class IntegrityTests(unittest.TestCase):
 +    eval(user)
 +    return 1
 """
-            result = analyze_integrity(repo, tree, diff, {"allowed_paths": ["src"]})
+            result = analyze_integrity(repo, tree, diff, {"allowed_paths": ["src"], "criteria": [{"id": "AC-1", "text": "Call run with user input."}]})
             self.assertEqual(result["accountability"]["ratio"], 1.0)
             self.assertIn("SEC-1", {flag["kind"] for flag in result["flags"]})
+            deleted = """diff --git a/legacy.py b/legacy.py
+--- a/legacy.py
++++ b/legacy.py
+@@ -2 +1,0 @@
+-return old_value
+"""
+            result = analyze_integrity(repo, tree, deleted, {"allowed_paths": ["src"]})
+            self.assertIn("overridden_existing_code", {flag["kind"] for flag in result["flags"]})
 
     def test_scope_drift_and_test_weakening(self):
         with tempfile.TemporaryDirectory() as tmp:

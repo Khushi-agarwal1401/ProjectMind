@@ -34,6 +34,32 @@ def path_is_allowed(path: str | Path, allowed_paths: list[str | Path]) -> bool:
     return any(relative == base or base in relative.parents or relative.match(str(base)) for base in (Path(x) for x in allowed_paths))
 
 
+def _named(text: str, symbol: str) -> bool:
+    return bool(re.search(rf"\b{re.escape(symbol)}\b", text))
+
+
+def _deleted_lines(diff: str) -> dict[str, set[int]]:
+    result: dict[str, set[int]] = {}
+    filename = None
+    old_line = 0
+    for line in diff.splitlines():
+        if line.startswith("--- a/"):
+            filename = line[6:]
+        elif line.startswith("--- "):
+            filename = None
+        elif line.startswith("@@"):
+            match = re.search(r"-(\d+)(?:,(\d+))?", line)
+            if match:
+                old_line = int(match.group(1))
+        elif line.startswith("-") and not line.startswith("---"):
+            if filename and line[1:].strip() and not line[1:].lstrip().startswith("#"):
+                result.setdefault(filename, set()).add(old_line)
+            old_line += 1
+        elif line.startswith(" "):
+            old_line += 1
+    return result
+
+
 def _dependencies(root: Path) -> set[str]:
     found: set[str] = set()
     pyproject = root / "pyproject.toml"
@@ -79,23 +105,41 @@ def analyze_integrity(repo: Path, tree: Path, diff: str, contract: dict[str, Any
                       base_tree: Path | None = None, selected_tests: list[str] | None = None) -> dict[str, Any]:
     changed = changed_lines(diff)
     allowed = [Path(str(x)) for x in (contract or {}).get("allowed_paths", [])]
+    contract_text = json.dumps(contract or {}, ensure_ascii=False)
+    selected_text = "\n".join((tree / name).read_text(encoding="utf-8", errors="ignore") for name in (selected_tests or []) if (tree / name).is_file())
     flags: list[dict[str, Any]] = []
     total = allowed_count = 0
     unaccounted: list[dict[str, Any]] = []
     for name, line_numbers in sorted(changed.items()):
         relative = Path(name)
+        path = tree / relative
         is_allowed = path_is_allowed(relative, allowed)
         executable = set(line_numbers)
         total += len(executable)
-        if is_allowed:
-            allowed_count += len(executable)
-        else:
-            for line in sorted(executable):
+        symbol_lines: dict[int, set[str]] = {}
+        if name.endswith(".py") and path.is_file():
+            try:
+                module_ast = ast.parse(path.read_text(encoding="utf-8"))
+                for node in ast.walk(module_ast):
+                    if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                        for number in line_numbers:
+                            if node.lineno <= number <= node.end_lineno:
+                                symbol_lines.setdefault(number, set()).add(node.name)
+            except (OSError, UnicodeDecodeError, SyntaxError):
+                pass
+        for line in sorted(executable):
+            symbols = symbol_lines.get(line, set())
+            named = any(_named(contract_text, symbol) or _named(selected_text, symbol) for symbol in symbols)
+            module = relative.with_suffix("").as_posix().replace("/", ".")
+            named = named or _named(contract_text, module) or _named(selected_text, module)
+            if is_allowed and named:
+                allowed_count += 1
+            else:
                 item = {"file": name, "line": line}
                 unaccounted.append(item)
-                flags.append({"id": f"scope:{name}:{line}", "kind": "scope_drift", "severity": "medium", "file": name, "line": line,
-                              "explanation": "This changed line is outside contract allowed_paths. Add it to the approved scope or remove the change."})
-        path = tree / relative
+                if not is_allowed:
+                    flags.append({"id": f"scope:{name}:{line}", "kind": "scope_drift", "severity": "medium", "file": name, "line": line,
+                                  "explanation": "This changed line is outside contract allowed_paths. Add it to the approved scope or remove the change."})
         if not path.is_file():
             continue
         try:
@@ -125,6 +169,11 @@ def analyze_integrity(repo: Path, tree: Path, diff: str, contract: dict[str, Any
                     if complexity > 10 or length > 60:
                         flags.append({"id": f"maintainability:{name}:{node.lineno}", "kind": "maintainability", "severity": "medium", "file": name, "line": node.lineno,
                                       "complexity": complexity, "length": length, "explanation": "Split this complex or long function into smaller named pieces."})
+    for name, line_numbers in _deleted_lines(diff).items():
+        if not path_is_allowed(name, allowed):
+            for line_no in sorted(line_numbers):
+                flags.append({"id": f"overridden:{name}:{line_no}", "kind": "overridden_existing_code", "severity": "medium", "file": name, "line": line_no,
+                              "explanation": "Existing code outside allowed_paths was deleted or replaced. Review it beside the contract preserve list."})
     ratio = allowed_count / total if total else None
     if base_tree is not None:
         allowed_dependencies = {str(x).lower().replace("_", "-") for x in (contract or {}).get("allowed_dependencies", [])}
@@ -133,10 +182,8 @@ def analyze_integrity(repo: Path, tree: Path, diff: str, contract: dict[str, Any
                 flags.append({"id": f"dependency:{dependency}", "kind": "new_dependency", "severity": "medium", "dependency": dependency,
                               "explanation": "This dependency was added without approval in allowed_dependencies."})
         old_public, new_public = _public_functions(base_tree), _public_functions(tree)
-        contract_text = json.dumps(contract or {}, ensure_ascii=False).lower()
-        selected_text = "\n".join((tree / name).read_text(encoding="utf-8", errors="ignore") for name in (selected_tests or []) if (tree / name).is_file()).lower()
         for symbol in sorted(new_public - old_public):
-            if symbol.lower() not in contract_text and symbol.lower() not in selected_text:
+            if not _named(contract_text, symbol) and not _named(selected_text, symbol):
                 flags.append({"id": f"api:{symbol}", "kind": "unrequested_public_api", "severity": "medium", "symbol": symbol,
                               "explanation": "This new public symbol is not named in the contract or selected tests."})
             occurrences = 0
