@@ -144,7 +144,7 @@ def _write_report(outdir: Path, report: dict) -> None:
     report_json = canonical_json(report)
     (outdir / "report.json").write_text(report_json, encoding="utf-8")
     body = html.escape(canonical_json(report))
-    page = "<!doctype html><html lang='en'><meta charset='utf-8'><meta name='viewport' content='width=device-width'><title>ProjectMind report</title><style>:root{color-scheme:light dark;--bg:#fff;--fg:#20242b;--panel:#f2f4f7;--border:#c8ced8}@media(prefers-color-scheme:dark){:root{--bg:#171a20;--fg:#edf0f4;--panel:#252a33;--border:#454d5b}}body{font:16px system-ui,sans-serif;max-width:1000px;margin:2rem auto;padding:0 1rem;color:var(--fg);background:var(--bg)}pre{white-space:pre-wrap;overflow-wrap:anywhere;background:var(--panel);padding:1rem;border-radius:8px;border:1px solid var(--border)}button{font:inherit;padding:.5rem .8rem}.badge{font-weight:700}</style><h1>ProjectMind verification</h1><p class='badge'>" + html.escape(report['trust_grade']) + " · " + html.escape(report['gate']['verdict']) + "</p><button type='button' id='copy'>Copy report JSON</button><span id='copy-status' role='status' aria-live='polite'></span><pre id='report'>" + body + "</pre><script>document.getElementById('copy').addEventListener('click',async()=>{try{await navigator.clipboard.writeText(document.getElementById('report').textContent);document.getElementById('copy-status').textContent='Copied'}catch{document.getElementById('copy-status').textContent='Copy unavailable; select the report text'}})</script></html>"
+    page = "<!doctype html><html lang='en'><meta charset='utf-8'><meta name='viewport' content='width=device-width'><title>ProjectMind report</title><style>:root{color-scheme:light dark;--bg:#fff;--fg:#20242b;--panel:#f2f4f7;--border:#c8ced8}@media(prefers-color-scheme:dark){:root{--bg:#171a20;--fg:#edf0f4;--panel:#252a33;--border:#454d5b}}body{font:16px system-ui,sans-serif;max-width:1000px;margin:2rem auto;padding:0 1rem;color:var(--fg);background:var(--bg)}pre{white-space:pre-wrap;overflow-wrap:anywhere;background:var(--panel);padding:1rem;border-radius:8px;border:1px solid var(--border)}button{font:inherit;padding:.5rem .8rem}.badge{font-weight:700}button:focus-visible,summary:focus-visible{outline:3px solid #276ef1;outline-offset:2px}summary{cursor:pointer;padding:.75rem 0}</style><h1>ProjectMind verification</h1><p class='badge' aria-label='Trust grade and merge gate'>" + html.escape(report['trust_grade']) + " · " + html.escape(report['gate']['verdict']) + "</p><button type='button' id='copy'>Copy report JSON</button><span id='copy-status' role='status' aria-live='polite'></span><details open><summary>Full report, findings, and explanations</summary><pre id='report'>" + body + "</pre></details><script>document.getElementById('copy').addEventListener('click',async()=>{try{await navigator.clipboard.writeText(document.getElementById('report').textContent);document.getElementById('copy-status').textContent='Copied'}catch{document.getElementById('copy-status').textContent='Copy unavailable; select the report text'}})</script></html>"
     (outdir / "report.html").write_text(page, encoding="utf-8")
     lines = ["# ProjectMind verification", "", f"**{report.get('gate', {}).get('verdict', 'unknown')} · {report.get('trust_grade', 'unknown')}**", ""]
     ratio = report.get("evidence_backed", {}).get("ratio")
@@ -153,6 +153,11 @@ def _write_report(outdir: Path, report: dict) -> None:
     for item in report.get("review_queue", []):
         where = f" `{item['file']}:{item['line']}`" if item.get("file") else ""
         lines.append(f"- **{item['score']}** {item['reason']}{where}")
+    impact = report.get("impact") or {}
+    lines.extend(["", "## Impact", ""])
+    lines.append("Impacted modules: " + (", ".join(impact.get("modules", [])) or "none detected"))
+    lines.append("Impacted tests: " + (", ".join(impact.get("tests", [])) or "none detected"))
+    lines.append("Impacted routes: " + (", ".join(f"{item.get('method')} {item.get('path')}" for item in impact.get("routes", [])) or "none detected"))
     lines.extend(["", "## Findings", ""])
     for flag in report.get("flags", []):
         lines.append(f"- **{flag.get('severity', 'info')} · {flag.get('kind', 'finding')}** {flag.get('explanation', '')}")
@@ -461,7 +466,12 @@ def main(argv: list[str] | None = None) -> int:
                     raise ProjectMindError(f"Cannot build impact plan from {args.base} to {args.head}: {diff.stderr.strip()}. Choose valid refs.")
                 changed = sorted(changed_lines(diff.stdout, root))
                 result["impact"] = analyze_impact(knowledge, changed)
-                result["conventions"] = {"profile": knowledge["conventions"], "drift": convention_drift(knowledge, changed)}
+                convention_profile = dict(knowledge)
+                convention_profile["pins"] = list(knowledge.get("pins", []))
+                for key, value in data.get("conventions", {}).items():
+                    if key in {"response_envelope_keys", "response_envelope", "error_classes", "error_style"}:
+                        convention_profile["pins"].append({"key": key, "value": value})
+                result["conventions"] = {"profile": knowledge["conventions"], "drift": convention_drift(convention_profile, changed)}
                 result["duplicates"] = duplicate_functions(root, changed)
                 result["plan_skeleton"] = {**result["impact"]["plan"], "criteria": [c.get("id") for c in data.get("criteria", [])],
                                             "preserve_targets": data.get("preserve", [])}
@@ -659,6 +669,11 @@ def main(argv: list[str] | None = None) -> int:
             report["agent"] = args.agent
             test_evidence = compare_tests(root, args.base, args.head, args.timeout, max_mutants=max(0, args.max_mutants), mutation=not args.no_mutation, test_paths=args.tests, contract=contract_info, reruns=max(0, args.reruns))
             report["tests"] = test_evidence
+            report["impact"] = test_evidence.get("impact")
+            report["conventions"] = test_evidence.get("conventions")
+            report["options"] = {"base": args.base, "head": args.head, "tests": args.tests, "timeout": args.timeout,
+                                  "reruns": args.reruns, "max_mutants": args.max_mutants, "mutation": not args.no_mutation,
+                                  "agent": args.agent}
             report["changed_lines"] = test_evidence["changed_lines"]
             if not test_evidence["selected_test_files"]:
                 report["verification_reason"] = "no tests accompany this change"

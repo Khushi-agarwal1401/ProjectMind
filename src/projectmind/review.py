@@ -75,6 +75,12 @@ def review_queue(report: dict[str, Any], limit: int = 15) -> list[dict[str, Any]
         add(6, f"Previously passing test regressed: {name}.", evidence={"test": name})
     for finding in report.get("adversarial_findings", []):
         add(2, finding.get("summary", "Adversarial replay found a reproducible issue."), finding.get("file", ""), int(finding.get("line") or 0), finding)
+    if report.get("trust_grade") == "Broken" and not report.get("tests", {}).get("regressions") and not any(
+            isinstance(item, dict) and item.get("status") == "broken" for item in report.get("criteria", {}).values()):
+        add(6, "Verification is Broken because a check failed on the head version.")
+    notes = report.get("integrity", {}).get("notes", [])
+    if any("large_change" in str(note) for note in notes):
+        add(3, "Large change: more than 400 changed executable lines need review.")
     queue.sort(key=lambda item: (-item["score"], item["file"], item["line"], item["reason"]))
     return queue[:limit]
 

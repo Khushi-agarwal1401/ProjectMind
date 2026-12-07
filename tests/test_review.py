@@ -37,6 +37,32 @@ class ReviewReportTests(unittest.TestCase):
             page = (Path(tmp) / "report.html").read_text()
             self.assertIn("prefers-color-scheme", page)
             self.assertNotIn("<script src=", page)
+            self.assertIn("Full report, findings, and explanations", page)
+
+    def test_report_artifacts_are_deterministic_for_identical_evidence(self):
+        report = {"trust_grade": "Medium", "gate": {"verdict": "REVIEW", "reasons": ["trust grade is Medium"]},
+                  "evidence_backed": {"ratio": .5, "lines": [], "needs_human_eyes": []}, "review_queue": [], "flags": [],
+                  "explanations": {"Medium": {"meaning": "Some evidence."}}, "limits": ["Line coverage only."],
+                  "impact": {"modules": ["pkg.core"], "tests": ["tests/test_core.py"], "routes": []}}
+        with tempfile.TemporaryDirectory() as first, tempfile.TemporaryDirectory() as second:
+            _write_report(Path(first), report)
+            _write_report(Path(second), report)
+            for name in ("report.json", "report.md", "report.html"):
+                self.assertEqual((Path(first) / name).read_bytes(), (Path(second) / name).read_bytes())
+
+    def test_review_queue_includes_all_required_risk_classes(self):
+        report = {"trust_grade": "Broken", "changed_lines": {"src/a.py": [1, 2]},
+                  "tests": {"tests": {}, "coverage_by_test": {}, "regressions": ["test_old"]},
+                  "mutation": {"survivors": [{"file": "src/a.py", "line": 2}]},
+                  "criteria": {"AC-1": {"status": "unproven"}, "AC-2": {"status": "broken"}, "AC-3": {"status": "weakly_proven"}},
+                  "flags": [{"kind": "behavior_changed", "severity": "medium", "explanation": "old behavior changed"}],
+                  "adversarial_findings": [{"summary": "input replay finding"}],
+                  "integrity": {"notes": ["large_change: more than 400 changed executable lines"]},
+                  "evidence_backed": {"needs_human_eyes": [{"file": "src/a.py", "line": 1, "reasons": ["not reached by a discriminating test"]},
+                                                               {"file": "src/a.py", "line": 2, "reasons": ["a mutant survived on this line"]}]}}
+        scores = {item["score"] for item in review_queue(report)}
+        self.assertTrue({2, 3, 4, 5, 6} <= scores)
+        self.assertLessEqual(len(review_queue(report)), 15)
 
 
 if __name__ == "__main__":
