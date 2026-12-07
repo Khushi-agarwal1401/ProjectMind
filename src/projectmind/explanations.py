@@ -30,6 +30,7 @@ CATALOG = {
     "unrequested_public_api": ("A new public symbol is not named by the contract or selected tests.", "It may broaden the change beyond the requested behavior.", "Remove it or add the symbol to the approved contract and checks."),
     "unused_new_code": ("New code has no detected callers.", "It may be dead code or an unfinished feature.", "Remove it or add a real caller and a check."),
     "overridden_existing_code": ("Existing code outside the approved paths was replaced or removed.", "A behavior the contract may expect to preserve could have been overwritten.", "Compare this location with the preserve list and explicitly approve intended changes."),
+    "unknown_criterion_tag": ("A test tag names a criterion missing from the contract.", "The test cannot prove a behavior the approved requirements do not define.", "Correct the tag or add the missing criterion and approve a new contract version."),
 }
 
 def explain(key: str) -> dict[str, str]:

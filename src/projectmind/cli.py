@@ -7,11 +7,14 @@ import json
 import shutil
 import sys
 import tempfile
+from datetime import datetime, timezone
+from urllib.request import Request, urlopen
+from urllib.parse import urlparse
 from pathlib import Path
 
 from . import __version__
-from .contracts import completeness, edge_case_suggestions, load_contract, suggested_questions
-from .engine import ProjectMindError, canonical_json, gate, report_for, run
+from .contracts import completeness, dump_contract, edge_case_suggestions, load_contract, suggested_questions, write_contract
+from .engine import ProjectMindError, canonical_json, gate, report_for, run, sha256
 from .explanations import CATALOG, explain
 from .verification import compare_tests
 
@@ -31,19 +34,30 @@ def _parser() -> argparse.ArgumentParser:
     new.add_argument("--title", default="Describe this change")
     new.add_argument("--json", action="store_true")
     check = csub.add_parser("check")
-    check.add_argument("--file", default=".projectmind/contract.json")
+    check.add_argument("--file", default=".projectmind/contract.toml")
     check.add_argument("--json", action="store_true")
     suggest = csub.add_parser("suggest")
-    suggest.add_argument("--file", default=".projectmind/contract.json")
+    suggest.add_argument("--file", default=".projectmind/contract.toml")
     suggest.add_argument("--json", action="store_true")
+    capprove = csub.add_parser("approve")
+    capprove.add_argument("--file", default=".projectmind/contract.toml")
+    capprove.add_argument("--json", action="store_true")
+    cimport = csub.add_parser("import")
+    source = cimport.add_mutually_exclusive_group(required=True)
+    source.add_argument("--text")
+    source.add_argument("--file")
+    source.add_argument("--url")
+    cimport.add_argument("--out", default=".projectmind/contract.toml")
+    cimport.add_argument("--id", default="CHG-001")
+    cimport.add_argument("--json", action="store_true")
     for name in ("brief", "plan"):
         command = subs.add_parser(name)
-        command.add_argument("--file", default=".projectmind/contract.json")
+        command.add_argument("--file", default=".projectmind/contract.toml")
         command.add_argument("--json", action="store_true")
     verify = subs.add_parser("verify", help="report changed lines and current verification limits")
     verify.add_argument("--base", default="HEAD~1")
     verify.add_argument("--head", default="HEAD")
-    verify.add_argument("--out", default=".projectmind/runs/latest")
+    verify.add_argument("--out", default=None)
     verify.add_argument("--json", action="store_true")
     verify.add_argument("--yes", action="store_true", help="acknowledge repository code execution")
     verify.add_argument("--no-run-app", action="store_true")
@@ -57,6 +71,16 @@ def _parser() -> argparse.ArgumentParser:
     demo.add_argument("--json", action="store_true")
     quick = subs.add_parser("quickstart", help="create a starter contract and inspect the latest diff")
     quick.add_argument("--json", action="store_true")
+    start = subs.add_parser("start", help="create a worktree for an approved contract")
+    start.add_argument("--file", default=".projectmind/contract.toml")
+    start.add_argument("--json", action="store_true")
+    approve = subs.add_parser("approve", help="approve a passing run without merging")
+    approve.add_argument("--json", action="store_true")
+    history = subs.add_parser("history", help="list stored verification reports")
+    history.add_argument("--json", action="store_true")
+    search = subs.add_parser("search", help="search stored contracts and reports")
+    search.add_argument("query")
+    search.add_argument("--json", action="store_true")
     return parser
 
 
@@ -66,6 +90,27 @@ def _write_report(outdir: Path, report: dict) -> None:
     body = html.escape(canonical_json(report))
     page = "<!doctype html><html lang='en'><meta charset='utf-8'><meta name='viewport' content='width=device-width'><title>ProjectMind report</title><style>body{font:16px system-ui,sans-serif;max-width:1000px;margin:2rem auto;padding:0 1rem;color:#20242b;background:#fff}pre{white-space:pre-wrap;overflow-wrap:anywhere;background:#f2f4f7;padding:1rem;border-radius:8px}.badge{font-weight:700}</style><h1>ProjectMind verification</h1><p class='badge'>" + html.escape(report['trust_grade']) + " · " + html.escape(report['gate']['verdict']) + "</p><pre>" + body + "</pre></html>"
     (outdir / "report.html").write_text(page, encoding="utf-8")
+
+
+def _stored_reports(root: Path) -> list[dict]:
+    reports = []
+    runs_dir = root / ".projectmind" / "runs"
+    if runs_dir.exists():
+        for path in sorted(runs_dir.rglob("report.json")):
+            try:
+                data = json.loads(path.read_text(encoding="utf-8"))
+                data["report_path"] = str(path)
+                reports.append(data)
+            except (OSError, json.JSONDecodeError):
+                continue
+    return reports
+
+
+def _current_commit(root: Path) -> str:
+    proc = run(["git", "rev-parse", "--verify", "HEAD^{commit}"], root)
+    if proc.returncode:
+        raise ProjectMindError(f"Cannot identify current Git commit: {proc.stderr.strip()}. Commit changes or choose a valid repository.")
+    return proc.stdout.strip()
 
 
 def _demo(name: str, destination: Path) -> dict:
@@ -174,13 +219,45 @@ def main(argv: list[str] | None = None) -> int:
             print(canonical_json(result) if args.json else "Created .projectmind local state.")
             return 0
         if args.command == "contract":
-            path = root / ".projectmind" / "contract.json"
+            path = root / ".projectmind" / "contract.toml"
             if args.contract_action == "new":
                 path.parent.mkdir(parents=True, exist_ok=True)
                 payload = {"schema_version": 1, "id": args.id, "title": args.title, "why": "", "actors": [], "preserve": [], "rules": [], "out_of_scope": [], "allowed_paths": [], "allowed_dependencies": [], "criteria": [], "edge": [], "error_criteria": [], "open_questions": []}
-                path.write_text(canonical_json(payload), encoding="utf-8")
+                write_contract(path, payload)
                 message = {"created": str(path), "status": "fill why, criteria and allowed_paths before start"}
                 print(canonical_json(message) if args.json else f"Created {path}; fill why, criteria and allowed_paths.")
+                return 0
+            if args.contract_action == "import":
+                if args.text is not None:
+                    source_text = args.text
+                    title = source_text.splitlines()[0][:120] if source_text.splitlines() else "Imported requirement"
+                elif args.file:
+                    source_path = Path(args.file)
+                    if source_path.is_absolute() or ".." in source_path.parts:
+                        raise ProjectMindError("Import file must be a relative path inside the repository. Choose a project file.")
+                    source_text = (root / source_path).read_text(encoding="utf-8")
+                    title = source_path.stem.replace("_", " ")
+                else:
+                    parsed = urlparse(args.url)
+                    parts = parsed.path.strip("/").split("/")
+                    if parsed.scheme != "https" or parsed.netloc != "github.com" or len(parts) != 4 or parts[2] != "issues" or not parts[3].isdigit():
+                        raise ProjectMindError("URL import supports only https://github.com/OWNER/REPO/issues/NUMBER. Use --text or --file for other sources.")
+                    api = f"https://api.github.com/repos/{parts[0]}/{parts[1]}/issues/{parts[3]}"
+                    try:
+                        request = Request(api, headers={"Accept": "application/vnd.github+json", "User-Agent": "ProjectMind"})
+                        issue = json.loads(urlopen(request, timeout=10).read().decode("utf-8"))
+                    except Exception as exc:
+                        raise ProjectMindError(f"Could not fetch public GitHub issue: {type(exc).__name__}. Check network access and retry.") from exc
+                    title = str(issue.get("title", "Imported GitHub issue"))
+                    source_text = str(issue.get("body") or "")
+                output = Path(args.out)
+                if output.is_absolute() or ".." in output.parts:
+                    raise ProjectMindError("Contract output must be a relative repository path without '..'. Choose .projectmind/contract.toml.")
+                payload = {"schema_version": 1, "id": args.id, "title": title, "why": source_text.strip(), "actors": [], "preserve": [], "rules": [], "out_of_scope": [], "allowed_paths": [], "allowed_dependencies": [], "criteria": [], "edge": [], "error_criteria": [], "open_questions": ["Add observable acceptance criteria and approve the contract before start."]}
+                target = root / output
+                target.parent.mkdir(parents=True, exist_ok=True)
+                write_contract(target, payload)
+                print(canonical_json({"created": str(target), "status": "imported as a proposal; review criteria and scope"}), end="")
                 return 0
             data = load_contract(root / args.file)
             if args.contract_action == "check":
@@ -191,10 +268,95 @@ def main(argv: list[str] | None = None) -> int:
                 result = {"questions": suggested_questions(data.get("title", ""), data.get("why", ""), data.get("criteria", [])), "edge_cases": edge_case_suggestions()}
                 print(canonical_json(result), end="")
                 return 0
+            if args.contract_action == "approve":
+                result = completeness(data)
+                if not result["valid"]:
+                    raise ProjectMindError("Contract approval needs a valid contract: " + "; ".join(result["errors"]))
+                digest = sha256(canonical_json(data).encode("utf-8"))
+                approval = {"schema_version": 1, "contract_id": data.get("id"), "contract_hash": digest, "approved_at": datetime.now(timezone.utc).isoformat()}
+                state = root / ".projectmind"
+                state.mkdir(parents=True, exist_ok=True)
+                (state / "approved.json").write_text(canonical_json(approval), encoding="utf-8")
+                print(canonical_json(approval), end="")
+                return 0
+        if args.command == "start":
+            data = load_contract(root / args.file)
+            result = completeness(data)
+            if not result["valid"]:
+                raise ProjectMindError("Cannot start with an incomplete contract: " + "; ".join(result["errors"]))
+            approval_path = root / ".projectmind" / "approved.json"
+            if not approval_path.exists():
+                raise ProjectMindError("Contract has not been approved. Review it, then run projectmind contract approve.")
+            approval = json.loads(approval_path.read_text(encoding="utf-8"))
+            digest = sha256(canonical_json(data).encode("utf-8"))
+            if approval.get("contract_hash") != digest:
+                raise ProjectMindError("Approved contract changed. Review the edits and run projectmind contract approve again.")
+            ident = str(data.get("id", ""))
+            if not ident or not all(ch.isalnum() or ch in "._-" for ch in ident) or ident in {".", ".."}:
+                raise ProjectMindError("Contract id must contain only letters, digits, dot, underscore or hyphen.")
+            target = root / ".projectmind" / "worktrees" / ident
+            if target.exists():
+                raise ProjectMindError(f"Worktree already exists at {target}. Use that path or remove it with git worktree remove.")
+            target.parent.mkdir(parents=True, exist_ok=True)
+            proc = run(["git", "worktree", "add", "--detach", str(target), _current_commit(root)], root)
+            if proc.returncode:
+                raise ProjectMindError(f"Could not create isolated worktree: {proc.stderr.strip()}. Check git worktree list and retry.")
+            print(canonical_json({"contract_id": ident, "worktree": str(target), "status": "ready for an external implementation agent"}), end="")
+            return 0
         if args.command in {"brief", "plan"}:
             data = load_contract(root / args.file)
             result = {"contract": data, "completeness": completeness(data), "required_evidence": [{"criterion": c.get("id"), "evidence": "one discriminating executable check"} for c in data.get("criteria", [])], "preserve_targets": data.get("preserve", [])}
             print(canonical_json(result), end="")
+            return 0
+        if args.command == "history":
+            reports = _stored_reports(root)
+            entries = [{"run_id": item.get("run_id"), "created_at": item.get("created_at"), "contract_id": (item.get("contract") or {}).get("id"),
+                        "head": item.get("head"), "trust_grade": item.get("trust_grade"), "gate": (item.get("gate") or {}).get("verdict"), "report": item.get("report_path")} for item in reports]
+            print(canonical_json(entries), end="")
+            return 0
+        if args.command == "search":
+            query = args.query.casefold()
+            state = root / ".projectmind"
+            matches = []
+            if state.exists():
+                for file in sorted([*state.rglob("*.json"), *state.rglob("*.toml")]):
+                    try:
+                        data = load_contract(file) if file.suffix == ".toml" else json.loads(file.read_text(encoding="utf-8"))
+                    except (OSError, json.JSONDecodeError, ValueError):
+                        continue
+                    def strings(value):
+                        if isinstance(value, dict):
+                            for child in value.values():
+                                yield from strings(child)
+                        elif isinstance(value, list):
+                            for child in value:
+                                yield from strings(child)
+                        elif isinstance(value, str):
+                            yield value
+                    if any(query in value.casefold() for value in strings(data)):
+                        matches.append({"path": str(file), "id": data.get("id") or data.get("run_id") or data.get("contract_id"), "kind": "report" if "report.json" == file.name else "record"})
+            print(canonical_json(matches), end="")
+            return 0
+        if args.command == "approve":
+            contract_path = root / ".projectmind" / "contract.toml"
+            contract = load_contract(contract_path)
+            approval_path = root / ".projectmind" / "approved.json"
+            approved = json.loads(approval_path.read_text(encoding="utf-8")) if approval_path.exists() else {}
+            if approved.get("contract_hash") != sha256(canonical_json(contract).encode("utf-8")):
+                raise ProjectMindError("The current contract is not approved. Review it, then run projectmind contract approve.")
+            current = _current_commit(root)
+            candidates = [item for item in _stored_reports(root) if (item.get("contract") or {}).get("id") == contract.get("id") and item.get("head") == current]
+            if not candidates:
+                raise ProjectMindError("No verification run exists for this contract at the current commit. Run projectmind verify first.")
+            latest = max(candidates, key=lambda item: item.get("created_at", ""))
+            if (latest.get("gate") or {}).get("verdict") != "PASS":
+                raise ProjectMindError(f"Latest run gate is {(latest.get('gate') or {}).get('verdict', 'unknown')}; resolve its findings before approval.")
+            record = {"contract_id": contract.get("id"), "head": current, "run_id": latest.get("run_id"), "approved_at": datetime.now(timezone.utc).isoformat(), "merge_command": f"git merge {current}"}
+            path = root / ".projectmind" / "approvals.json"
+            existing = json.loads(path.read_text(encoding="utf-8")) if path.exists() else []
+            existing.append(record)
+            path.write_text(canonical_json(existing), encoding="utf-8")
+            print(canonical_json(record), end="")
             return 0
         if args.command == "verify":
             trusted = root / ".projectmind" / "trusted"
@@ -209,15 +371,22 @@ def main(argv: list[str] | None = None) -> int:
             if diff_proc.returncode:
                 raise ProjectMindError(f"Cannot compare {args.base} to {args.head}: {diff_proc.stderr.strip() or 'git diff failed'}. Choose valid refs and inspect projectmind debug-bundle.")
             contract_info = None
-            contract_path = root / ".projectmind" / "contract.json"
+            contract_path = root / ".projectmind" / "contract.toml"
             if contract_path.exists():
                 try:
                     contract_info = load_contract(contract_path)
                 except ValueError:
                     contract_info = None
             report = report_for(diff_proc.stdout)
-            report["base"] = args.base
-            report["head"] = args.head
+            base_commit = run(["git", "rev-parse", "--verify", f"{args.base}^{{commit}}"], root)
+            head_commit = run(["git", "rev-parse", "--verify", f"{args.head}^{{commit}}"], root)
+            if base_commit.returncode or head_commit.returncode:
+                raise ProjectMindError("Base or head is not a commit ref. Choose available commits and inspect projectmind debug-bundle.")
+            report["base_ref"], report["head_ref"] = args.base, args.head
+            report["base"] = base_commit.stdout.strip()
+            report["head"] = head_commit.stdout.strip()
+            report["run_id"] = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
+            report["created_at"] = datetime.now(timezone.utc).isoformat()
             test_evidence = compare_tests(root, args.base, args.head, args.timeout, max_mutants=max(0, args.max_mutants), mutation=not args.no_mutation, test_paths=args.tests, contract=contract_info, reruns=max(0, args.reruns))
             report["tests"] = test_evidence
             report["coverage"] = test_evidence["coverage"]
@@ -255,10 +424,11 @@ def main(argv: list[str] | None = None) -> int:
                 report["contract"] = {"id": contract_info.get("id"), "completeness": completeness(contract_info)}
             is_complete = bool(contract_info and completeness(contract_info)["valid"])
             criteria_proven = bool(test_evidence["criteria"]) and all(item["status"] == "proven" for item in test_evidence["criteria"].values())
+            contract_warnings = bool(contract_info and completeness(contract_info)["warnings"])
             if any(flag.get("kind") == "test_weakened" for flag in report["flags"]) and trust not in {"Broken", "Unverified"}:
                 trust = "Low"
                 report["trust_grade"] = trust
-            report["gate"]["verdict"], report["gate"]["reasons"] = gate(trust, report["flags"], is_complete, tampered=False, criteria_proven=criteria_proven)
+            report["gate"]["verdict"], report["gate"]["reasons"] = gate(trust, report["flags"], is_complete, tampered=False, criteria_proven=criteria_proven, contract_warnings=contract_warnings)
             report["explanations"] = {key: explain(key) for key in CATALOG}
             for flag in report["flags"]:
                 if flag.get("kind") in CATALOG:
@@ -269,7 +439,7 @@ def main(argv: list[str] | None = None) -> int:
                 {"step": "behavior checks and browser evidence", "reason": "behavior-check runner is not implemented"},
             ]
             report["limits"].append("A passing test suite alone is not a verification pass; coverage and mutation evidence are missing.")
-            target = root / args.out
+            target = root / args.out if args.out else root / ".projectmind" / "runs" / report["run_id"]
             _write_report(target, report)
             if args.json:
                 print(canonical_json(report), end="")
@@ -281,8 +451,9 @@ def main(argv: list[str] | None = None) -> int:
         if args.command == "quickstart":
             (root / ".projectmind").mkdir(exist_ok=True)
             contract = {"schema_version": 1, "id": "CHG-001", "why": "Describe why this change is needed.", "criteria": [], "allowed_paths": [], "preserve": [], "out_of_scope": [], "open_questions": ["Replace this starter contract before verification."]}
-            (root / ".projectmind" / "contract.json").write_text(canonical_json(contract), encoding="utf-8")
-            print(canonical_json({"created": ".projectmind/contract.json", "status": "starter only; criteria and allowed paths must be filled in"}))
+            quick_contract = root / ".projectmind" / "contract.toml"
+            write_contract(quick_contract, contract)
+            print(canonical_json({"created": ".projectmind/contract.toml", "status": "starter only; criteria and allowed paths must be filled in"}))
             return 0
         if args.command == "demo":
             dest = root / ".projectmind" / "demos" / args.name

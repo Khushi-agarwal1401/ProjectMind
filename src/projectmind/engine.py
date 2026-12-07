@@ -135,7 +135,7 @@ def grade(coverage: float | None, kill_rate: float | None, discriminating: bool,
     return "Low"
 
 
-def gate(trust_grade: str, flags: list[dict[str, Any]], contract_complete: bool, tampered: bool = False, criteria_proven: bool = True) -> tuple[str, list[str]]:
+def gate(trust_grade: str, flags: list[dict[str, Any]], contract_complete: bool, tampered: bool = False, criteria_proven: bool = True, contract_warnings: bool = False) -> tuple[str, list[str]]:
     reasons = []
     if tampered:
         reasons.append("contract or check lock was changed")
@@ -149,11 +149,13 @@ def gate(trust_grade: str, flags: list[dict[str, Any]], contract_complete: bool,
         reasons.append("requirements not verified: no complete contract")
     if contract_complete and not criteria_proven:
         reasons.append("one or more contract criteria are not proven")
+    if contract_warnings:
+        reasons.append("contract completeness warnings need review")
     if trust_grade != "High":
         reasons.append(f"trust grade is {trust_grade}")
     if flags:
         reasons.append("findings need review")
-    return ("PASS", []) if contract_complete and criteria_proven and trust_grade == "High" and not flags else ("REVIEW", reasons)
+    return ("PASS", []) if contract_complete and criteria_proven and not contract_warnings and trust_grade == "High" and not flags else ("REVIEW", reasons)
 
 
 def report_for(diff: str = "", contract: dict[str, Any] | None = None) -> dict[str, Any]:

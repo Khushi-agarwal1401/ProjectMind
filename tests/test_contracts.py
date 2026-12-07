@@ -1,6 +1,7 @@
 import unittest
+import tomllib
 
-from projectmind.contracts import completeness, edge_case_suggestions, suggested_questions
+from projectmind.contracts import completeness, dump_contract, edge_case_suggestions, suggested_questions
 
 
 class ContractTests(unittest.TestCase):
@@ -16,9 +17,24 @@ class ContractTests(unittest.TestCase):
         self.assertTrue(any(x.startswith("CC-3") for x in result["errors"]))
         self.assertTrue(any(x.startswith("CC-6 unsafe") for x in result["errors"]))
 
+    def test_cc9_and_cc10_warnings_are_specific(self):
+        result = completeness({"why": "Implement the change", "criteria": [{"id": "AC-1", "text": "Feature works properly"}],
+                               "allowed_paths": ["src"], "out_of_scope": ["billing"], "open_questions": []})
+        self.assertTrue(any(x.startswith("CC-9 AC-1") for x in result["warnings"]))
+        self.assertTrue(any(x.startswith("CC-10 AC-1") for x in result["warnings"]))
+
+    def test_contract_toml_round_trip_including_step_tables(self):
+        contract = {"schema_version": 1, "id": "CHG-1", "why": "Test the change", "allowed_paths": ["src"],
+                    "app": {"start": "python app.py", "base_url": "http://127.0.0.1:8000", "env": ["PORT"]},
+                    "conventions": {"error_classes": ["ValueError"]},
+                    "criteria": [{"id": "AC-1", "kind": "behavior", "text": "returns 3", "steps": [{"command": "expect_text", "value": "3"}]}]}
+        self.assertEqual(tomllib.loads(dump_contract(contract)), contract)
+
     def test_suggestions_are_deterministic(self):
         questions = suggested_questions("Cancel membership", "Payment plan", [])
         self.assertTrue(any("Who can cancel" in q for q in questions))
+        self.assertTrue(any("duplicate charges" in q for q in suggested_questions("Payment", "", [])))
+        self.assertTrue(any("two users" in q for q in suggested_questions("Concurrency", "", [])))
         self.assertIn("unicode", edge_case_suggestions())
 
 

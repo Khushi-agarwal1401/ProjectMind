@@ -175,8 +175,8 @@ def compare_tests(repo: Path, base: str, head: str, timeout: int = 120, max_muta
         before_cases, after_cases = base_run.get("cases", {}), head_run.get("cases", {})
         regressions = sorted(name for name, old in before_cases.items() if old == "passed" and after_cases.get(name) != "passed")
         criteria_results = {}
+        tags_by_module: dict[str, set[str]] = {}
         if contract:
-            tags_by_module = {}
             for filename in selected:
                 try:
                     tags_by_module[".".join(Path(filename).with_suffix("").parts)] = set(re.findall(r"covers\s*:\s*([A-Za-z0-9_-]+)", (after / filename).read_text(encoding="utf-8")))
@@ -240,6 +240,12 @@ def compare_tests(repo: Path, base: str, head: str, timeout: int = 120, max_muta
         behavior_changed = sorted(name for name, result in preserved_run.get("cases", {}).items()
                                   if result == "failed" and base_cases.get(name) == "passed")
         integrity = analyze_integrity(repo, after, diff.stdout, contract, base_tree=before, selected_tests=selected) if diff.returncode == 0 else {"flags": [], "accountability": {"ratio": None, "unaccounted_lines": []}}
+        if contract:
+            known_ids = {str(item.get("id", "")) for item in contract.get("criteria", [])}
+            for module, identifiers in tags_by_module.items():
+                for ident in sorted(identifiers - known_ids):
+                    integrity["flags"].append({"id": f"unknown-criterion:{module}:{ident}", "kind": "unknown_criterion_tag", "severity": "medium", "criterion": ident,
+                                               "explanation": "A selected test references a criterion id that is absent from the approved contract."})
         weakening = test_weakening(before, after, test_changes)
         integrity["flags"].extend(weakening)
         return {"base": base_run, "head": head_run, "preserved_behavior": {"status": preserved_run["status"], "failures": behavior_changed},
