@@ -9,7 +9,7 @@ import subprocess
 import shutil
 
 from projectmind.cli import main
-from projectmind.integrity import SECURITY_RULES, analyze_integrity, test_weakening
+from projectmind.integrity import SECURITY_RULES, analyze_integrity, test_weakening as detect_test_weakening
 
 
 class IntegrityTests(unittest.TestCase):
@@ -61,7 +61,7 @@ class IntegrityTests(unittest.TestCase):
             (after / "tests").mkdir(parents=True)
             (before / "tests" / "test_a.py").write_text("def test_value():\n    assert 1 == 1\n    assert 2 == 2\n", encoding="utf-8")
             (after / "tests" / "test_a.py").write_text("import pytest\n@pytest.mark.skip\ndef test_value():\n    assert True\n", encoding="utf-8")
-            flags = test_weakening(before, after, ["tests/test_a.py"])
+            flags = detect_test_weakening(before, after, ["tests/test_a.py"])
             self.assertTrue(any(flag["kind"] == "test_weakened" for flag in flags))
 
     def test_new_dependencies_and_public_api_are_reported(self):
