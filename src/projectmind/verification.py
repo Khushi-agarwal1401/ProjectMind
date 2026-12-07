@@ -236,7 +236,9 @@ def compare_tests(repo: Path, base: str, head: str, timeout: int = 120, max_muta
             shutil.rmtree(preserved_root / "tests", ignore_errors=True)
             shutil.copytree(base_tests, preserved_root / "tests")
         preserved_run = _pytest(preserved_root, timeout, trace=False)
-        behavior_changed = sorted(name for name, result in preserved_run.get("cases", {}).items() if result == "failed")
+        base_cases = base_run.get("cases", {})
+        behavior_changed = sorted(name for name, result in preserved_run.get("cases", {}).items()
+                                  if result == "failed" and base_cases.get(name) == "passed")
         integrity = analyze_integrity(repo, after, diff.stdout, contract, base_tree=before, selected_tests=selected) if diff.returncode == 0 else {"flags": [], "accountability": {"ratio": None, "unaccounted_lines": []}}
         weakening = test_weakening(before, after, test_changes)
         integrity["flags"].extend(weakening)
