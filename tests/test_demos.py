@@ -22,6 +22,7 @@ class DemoTests(unittest.TestCase):
         self.assertEqual(report["criteria"]["AC-1"]["status"], "weakly_proven")
         self.assertEqual(report["criteria"]["AC-2"]["status"], "unproven")
         self.assertEqual(report["gate"]["verdict"], "REVIEW")
+        self.assertIn(report["trust_grade"], {"Low", "Unverified"})
         self.assertNotEqual(report["trust_grade"], "High")
 
     def test_strong_demo_passes_from_measured_evidence(self):

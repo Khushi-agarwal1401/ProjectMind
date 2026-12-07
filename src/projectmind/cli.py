@@ -213,16 +213,18 @@ def _demo(name: str, destination: Path) -> dict:
                 raise ProjectMindError(f"Demo setup failed at {cmd[0]}: {proc.stderr.strip()}. Check local Git availability.")
         head_code = "def total(items):\n    return sum(items)\n"
         if name != "drift":
-            head_code += "\ndef apply_discount(amount, percent):\n    if percent > 100:\n        raise ValueError('percent must be at most 100')\n    return amount * (1 - percent / 100)\n"
+            head_code += "\ndef apply_discount(amount, percent):\n    if amount < 0:\n        raise ValueError('amount must not be negative')\n    if percent < 0:\n        raise ValueError('percent must not be negative')\n    if percent > 100:\n        raise ValueError('percent must be at most 100')\n    return amount * (1 - percent / 100)\n"
         (repo / "shop" / "cart.py").write_text(head_code, encoding="utf-8")
         if name == "weak":
             weak_behavior = '"""covers: AC-1"""\nfrom shop.cart import apply_discount\ndef test_discount_is_not_none():\n    assert apply_discount(100, 10) is not None\n'
             (repo / "tests" / "test_discount.py").write_text(weak_behavior, encoding="utf-8")
         elif name == "strong":
             strong_test = '"""covers: AC-1"""\nfrom shop.cart import apply_discount\ndef test_ten_percent_discount():\n    assert apply_discount(100, 10) == 90\n'
-            error_test = '"""covers: AC-2"""\nimport pytest\nfrom shop.cart import apply_discount\ndef test_over_100_percent_raises():\n    with pytest.raises(ValueError):\n        apply_discount(100, 101)\n'
+            error_test = '"""covers: AC-2"""\nimport pytest\nfrom shop.cart import apply_discount\ndef test_over_100_percent_raises():\n    with pytest.raises(ValueError):\n        apply_discount(100, 101)\ndef test_negative_amount_raises():\n    with pytest.raises(ValueError):\n        apply_discount(-1, 10)\n'
+            negative_test = '"""covers: AC-2"""\nimport pytest\nfrom shop.cart import apply_discount\ndef test_negative_percent_raises():\n    with pytest.raises(ValueError):\n        apply_discount(100, -1)\n'
             (repo / "tests" / "test_discount.py").write_text(strong_test, encoding="utf-8")
             (repo / "tests" / "test_invalid.py").write_text(error_test, encoding="utf-8")
+            (repo / "tests" / "test_negative.py").write_text(negative_test, encoding="utf-8")
         else:
             (repo / "tests" / "test_total.py").write_text("from shop.cart import total\ndef test_existing_total():\n    assert True\n", encoding="utf-8")
             (repo / "app.py").write_text("def new_route(request_data):\n    return eval(request_data)\n", encoding="utf-8")
