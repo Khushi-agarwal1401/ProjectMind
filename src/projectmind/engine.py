@@ -1,0 +1,160 @@
+"""Deterministic evidence primitives used by CLI and reports."""
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import re
+import random
+import subprocess
+import ast
+from pathlib import Path
+from typing import Any
+
+from . import REPORT_SCHEMA_VERSION
+from .explanations import explain
+
+
+class ProjectMindError(RuntimeError):
+    """Actionable user-facing failure."""
+
+
+def run(argv: list[str], cwd: Path, timeout: int = 120) -> subprocess.CompletedProcess[str]:
+    env = {"PATH": os.environ.get("PATH", ""), "PYTHONDONTWRITEBYTECODE": "1", "PYTHONIOENCODING": "utf-8"}
+    try:
+        return subprocess.run(argv, cwd=cwd, env=env, text=True, capture_output=True, timeout=timeout, check=False)
+    except subprocess.TimeoutExpired as exc:
+        raise ProjectMindError(f"Command timed out after {timeout}s; inspect projectmind debug-bundle and increase --timeout.") from exc
+
+
+def changed_lines(diff: str) -> dict[str, set[int]]:
+    """Return added, nonblank, noncomment head line numbers from unified diff."""
+    result: dict[str, set[int]] = {}
+    filename: str | None = None
+    head_line = 0
+    for line in diff.splitlines():
+        if line.startswith("+++ b/"):
+            filename = line[6:]
+            result.setdefault(filename, set())
+        elif line.startswith("+++ "):
+            filename = None
+        elif line.startswith("@@"):
+            match = re.search(r"\+(\d+)(?:,(\d+))?", line)
+            if match:
+                head_line = int(match.group(1))
+        elif line.startswith("+") and not line.startswith("+++"):
+            if filename and line[1:].strip() and not line[1:].lstrip().startswith("#"):
+                result[filename].add(head_line)
+            head_line += 1
+        elif line.startswith(" "):
+            head_line += 1
+    return {name: lines for name, lines in result.items() if lines}
+
+
+def classify_test(before: str, after: str) -> str:
+    if after != "passed":
+        return "failing_after"
+    if before == "passed":
+        return "non_discriminating"
+    if before in {"import_error", "collection_error"}:
+        return "weak_discriminating"
+    return "discriminating"
+
+
+def mutation_candidates(source: str, changed: set[int], limit: int = 30) -> list[dict[str, Any]]:
+    """Produce deterministic source-span mutants on changed Python lines."""
+    tree = ast.parse(source)
+    candidates: list[dict[str, Any]] = []
+    replacements = {"==": "!=", "!=": "==", "<": ">=", ">=": "<", ">": "<=", "<=": ">",
+                   "+": "-", "-": "+", "and": "or", "or": "and"}
+    for node in ast.walk(tree):
+        if getattr(node, "lineno", None) not in changed:
+            continue
+        if isinstance(node, (ast.Compare, ast.BoolOp, ast.BinOp)):
+            segment = ast.get_source_segment(source, node)
+            if not segment:
+                continue
+            if isinstance(node, ast.Compare):
+                allowed = {"==", "!=", "<", ">=", ">", "<="}
+            elif isinstance(node, ast.BoolOp):
+                allowed = {"and" if isinstance(node.op, ast.And) else "or"}
+            else:
+                allowed = {"+" if isinstance(node.op, ast.Add) else "-"}
+            for old, new in replacements.items():
+                if old not in allowed:
+                    continue
+                tokens = list(re.finditer(rf"(?<!\w){re.escape(old)}(?!\w)", segment))
+                for token in tokens:
+                    mutated = segment[:token.start()] + new + segment[token.end():]
+                    candidates.append({"line": node.lineno, "operator": old, "source": segment, "mutated": mutated})
+        elif isinstance(node, ast.Constant) and isinstance(node.value, bool):
+            segment = ast.get_source_segment(source, node)
+            if segment in {"True", "False"}:
+                candidates.append({"line": node.lineno, "operator": "boolean", "source": segment, "mutated": "False" if segment == "True" else "True"})
+        elif isinstance(node, ast.UnaryOp) and isinstance(node.op, ast.Not):
+            segment = ast.get_source_segment(source, node)
+            candidates.append({"line": node.lineno, "operator": "not", "source": segment, "mutated": ast.get_source_segment(source, node.operand) or ""})
+        elif isinstance(node, ast.Return) and node.value is not None:
+            segment = ast.get_source_segment(source, node)
+            if segment:
+                candidates.append({"line": node.lineno, "operator": "return_none", "source": segment, "mutated": "return None"})
+    # Stable ordering and fixed cap make the selected set reproducible.
+    candidates.sort(key=lambda item: (item["line"], item["operator"], item["source"]))
+    if len(candidates) <= limit:
+        return candidates
+    chooser = random.Random(1337)
+    selected = set(chooser.sample(range(len(candidates)), max(0, limit)))
+    return [item for index, item in enumerate(candidates) if index in selected]
+
+
+def grade(coverage: float | None, kill_rate: float | None, discriminating: bool, failed: bool = False, flaky: bool = False) -> str:
+    if failed:
+        return "Broken"
+    if flaky or coverage is None or kill_rate is None or not discriminating:
+        return "Unverified"
+    if coverage >= .8 and kill_rate >= .8:
+        return "High"
+    if coverage >= .8 and kill_rate >= .5:
+        return "Medium"
+    return "Low"
+
+
+def gate(trust_grade: str, flags: list[dict[str, Any]], contract_complete: bool, tampered: bool = False) -> tuple[str, list[str]]:
+    reasons = []
+    if tampered:
+        reasons.append("contract or check lock was changed")
+    if trust_grade == "Broken":
+        reasons.append("a check failed or regression exists")
+    if any(f.get("severity") == "high" for f in flags):
+        reasons.append("a high-severity finding exists")
+    if tampered or trust_grade == "Broken" or any(f.get("severity") == "high" for f in flags):
+        return "BLOCK", reasons
+    if not contract_complete:
+        reasons.append("requirements not verified: no complete contract")
+    if trust_grade != "High":
+        reasons.append(f"trust grade is {trust_grade}")
+    if flags:
+        reasons.append("findings need review")
+    return ("PASS", []) if contract_complete and trust_grade == "High" and not flags else ("REVIEW", reasons)
+
+
+def report_for(diff: str = "", contract: dict[str, Any] | None = None) -> dict[str, Any]:
+    changed = changed_lines(diff)
+    complete = bool(contract and contract.get("why") and contract.get("criteria") and contract.get("allowed_paths"))
+    trust = "Unverified"
+    verdict, reasons = gate(trust, [], complete)
+    return {"schema_version": REPORT_SCHEMA_VERSION, "repo": str(Path.cwd()),
+            "changed_lines": {k: sorted(v) for k, v in changed.items()},
+            "coverage": {"ratio": None, "changed_lines": sum(map(len, changed.values()))},
+            "mutation": {"kill_rate": None, "survivors": []}, "trust_grade": trust,
+            "gate": {"verdict": verdict, "reasons": reasons}, "flags": [],
+            "explanations": {k: explain(k) for k in (trust, verdict)},
+            "limits": ["No tests are run by the report builder.", "Mutation survivors may be equivalent mutants.", "Coverage is line level only."]}
+
+
+def canonical_json(data: Any) -> str:
+    return json.dumps(data, sort_keys=True, indent=2, ensure_ascii=False) + "\n"
+
+
+def sha256(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()

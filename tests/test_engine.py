@@ -1,0 +1,53 @@
+import unittest
+
+from projectmind.engine import changed_lines, classify_test, gate, grade, mutation_candidates
+from projectmind.explanations import CATALOG, explain
+
+
+class EngineTests(unittest.TestCase):
+    def test_changed_line_extraction(self):
+        diff = """diff --git a/a.py b/a.py
+--- a/a.py
++++ b/a.py
+@@ -1,2 +1,3 @@
+ old()
++new_call()
++# comment
+"""
+        self.assertEqual(changed_lines(diff), {"a.py": {2}})
+
+    def test_test_classification(self):
+        self.assertEqual(classify_test("passed", "passed"), "non_discriminating")
+        self.assertEqual(classify_test("import_error", "passed"), "weak_discriminating")
+        self.assertEqual(classify_test("failed", "passed"), "discriminating")
+        self.assertEqual(classify_test("failed", "failed"), "failing_after")
+
+    def test_grade_and_gate(self):
+        self.assertEqual(grade(.9, .9, True), "High")
+        self.assertEqual(grade(.9, .6, True), "Medium")
+        self.assertEqual(grade(.4, .9, True), "Low")
+        self.assertEqual(grade(None, None, False), "Unverified")
+        self.assertEqual(grade(.9, .9, True, failed=True), "Broken")
+        self.assertEqual(gate("High", [], True)[0], "PASS")
+        self.assertEqual(gate("Broken", [], True)[0], "BLOCK")
+        self.assertEqual(gate("High", [], False)[0], "REVIEW")
+        self.assertEqual(gate("High", [], True, tampered=True)[0], "BLOCK")
+
+    def test_explanations_have_all_fields(self):
+        self.assertTrue(CATALOG)
+        for key in CATALOG:
+            self.assertEqual(set(explain(key)), {"meaning", "why_it_matters", "next_step"})
+
+    def test_mutation_candidates_are_changed_line_limited_and_stable(self):
+        source = "def f(x):\n    if x > 1 and x != 4:\n        return x + 2\n    return False\n"
+        one = mutation_candidates(source, {2, 3, 4})
+        two = mutation_candidates(source, {2, 3, 4})
+        self.assertEqual(one, two)
+        self.assertTrue(one)
+        self.assertTrue(all(item["line"] in {2, 3, 4} for item in one))
+        self.assertIn("return_none", {item["operator"] for item in one})
+        self.assertTrue(any(item["operator"] == "and" for item in one))
+
+
+if __name__ == "__main__":
+    unittest.main()
