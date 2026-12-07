@@ -105,6 +105,13 @@ def _execute_browser(steps, base_url, env, sync_playwright):
         trace_path = artifact_dir / "trace.zip" if artifact_dir else None
         if artifact_dir:
             context.tracing.start(screenshots=True, snapshots=True, sources=False)
+        coverage_session = None
+        try:
+            coverage_session = context.new_cdp_session(page)
+            coverage_session.send("Profiler.enable")
+            coverage_session.send("Profiler.startPreciseCoverage", {"callCount": False, "detailed": True})
+        except Exception:
+            coverage_session = None
         try:
             for index, step in enumerate(steps):
                 command, args = step["command"], [str(v) for v in step.get("args", [])]
@@ -127,6 +134,14 @@ def _execute_browser(steps, base_url, env, sync_playwright):
                 from .diagnostics import _scrub
                 (artifact_dir / "dom.txt").write_text(_scrub(page.locator("html").evaluate("element => element.outerHTML")), encoding="utf-8")
         finally:
+            v8_coverage = None
+            if coverage_session is not None:
+                try:
+                    v8_coverage = coverage_session.send("Profiler.takePreciseCoverage")
+                    coverage_session.send("Profiler.stopPreciseCoverage")
+                    coverage_session.detach()
+                except Exception:
+                    v8_coverage = None
             if artifact_dir:
                 from .diagnostics import _scrub
                 context.tracing.stop(path=str(trace_path))
@@ -141,7 +156,10 @@ def _execute_browser(steps, base_url, env, sync_playwright):
                             safe.writestr(info, content)
                     scrubbed.replace(trace_path)
                 artifacts = {"network": network, "console_errors": console_errors, "page_errors": page_errors,
-                             "url": page.url if not page.is_closed() else ""}
+                             "url": page.url if not page.is_closed() else "",
+                             "v8_coverage": "collected" if v8_coverage is not None else "unavailable"}
                 (artifact_dir / "network.json").write_text(_scrub(json.dumps(artifacts, sort_keys=True, indent=2)), encoding="utf-8")
+                if v8_coverage is not None:
+                    (artifact_dir / "v8-coverage.json").write_text(_scrub(json.dumps(v8_coverage, sort_keys=True)), encoding="utf-8")
             context.close()
             browser.close()

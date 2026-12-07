@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import os
 import json
+import hashlib
 import re
 import signal
 import socket
@@ -238,6 +239,63 @@ def compare_behavior_checks(repo: Path, base: str, head: str, contract: dict[str
     return {"criteria": criteria, "checks": sorted(check_files), "skipped": []}
 
 
+def replay_contract_pages(repo: Path, head: str, contract: dict[str, Any], evidence_dir: Path, timeout: int = 30) -> dict[str, Any]:
+    """Replay declared browser pages twice on an isolated head snapshot."""
+    from .checks import normalize_step
+    found_pages = set()
+    for item in contract.get("criteria", []):
+        for step in item.get("steps", []):
+            try:
+                command, args = normalize_step(step)
+            except ValueError:
+                continue
+            if command == "goto" and args:
+                found_pages.add(args[0])
+    pages = sorted(found_pages)
+    if not pages:
+        return {"status": "skipped", "reason": "no browser page steps in approved criteria", "results": [], "findings": []}
+    try:
+        import importlib.util
+        available = bool(importlib.util.find_spec("playwright"))
+    except (ImportError, ValueError):
+        available = False
+    if not available:
+        return {"status": "skipped", "reason": "skipped: browser not available (Playwright is not installed)", "results": [], "findings": []}
+    app = contract.get("app") or {}
+    if not app.get("start") or not app.get("base_url") or not app.get("ready_path"):
+        return {"status": "skipped", "reason": "browser pages need app.start, app.base_url and app.ready_path", "results": [], "findings": []}
+    results, findings = [], []
+    with tempfile.TemporaryDirectory(prefix="projectmind-adversarial-") as temp:
+        snapshot = Path(temp) / "head"
+        snapshot.mkdir()
+        _snapshot(repo, head, snapshot)
+        process, base_url, error = _start_app(snapshot, app, timeout)
+        if error:
+            return {"status": "incomplete", "reason": error, "results": [], "findings": []}
+        try:
+            from .probe import adversarial_probe
+            from urllib.parse import urljoin
+            for page in pages:
+                resolved = page if page.startswith(("http://", "https://")) else urljoin(base_url.rstrip("/") + "/", page.lstrip("/"))
+                from urllib.parse import urlparse
+                if urlparse(resolved).hostname not in {"localhost", "127.0.0.1", "::1"}:
+                    results.append({"url": resolved, "status": "skipped", "reason": "remote adversarial replay is disabled by default", "findings": []})
+                    continue
+                safe = hashlib.sha256(resolved.encode()).hexdigest()[:12]
+                try:
+                    result = adversarial_probe(resolved, evidence_dir / "adversarial" / safe, acknowledged=True,
+                                               timeout_ms=max(1000, min(timeout * 1000, 30000)))
+                except ValueError as exc:
+                    result = {"status": "skipped", "reason": str(exc), "findings": [], "evidence": []}
+                results.append({"url": resolved, **result})
+                findings.extend(result.get("findings", []))
+        finally:
+            if process is not None:
+                _stop_app(process)
+    return {"status": "complete" if all(item.get("status") == "complete" for item in results) else "incomplete",
+            "results": results, "findings": findings}
+
+
 def _copy_changed_tests(repo: Path, head_tree: Path, base_tree: Path, base: str, head: str) -> None:
     changed = run(["git", "diff", "--name-only", "--diff-filter=AM", f"{base}...{head}", "--", "tests"], repo)
     if changed.returncode:
@@ -436,6 +494,13 @@ def compare_tests(repo: Path, base: str, head: str, timeout: int = 120, max_muta
             skip_reason = "no eligible mutants on changed Python source lines"
         mutation_result = {"considered": len(mutants), "killed": killed, "survivors": [item for item in mutants if item["status"] == "survived"],
                            "kill_rate": killed / len(mutants) if mutants else None, "skipped": bool(skip_reason), "reason": skip_reason, "results": mutants}
+        from .js_adapters import run_stryker
+        javascript_files = [name for name in changed_files if Path(name).suffix.lower() in {".js", ".jsx", ".ts", ".tsx"}]
+        if javascript_files and selected and mutation:
+            mutation_result["javascript"] = run_stryker(after, javascript_files, timeout)
+        elif javascript_files:
+            mutation_result["javascript"] = {"status": "skipped", "score": None,
+                                               "reason": "no selected tests accompany this change" if not selected else "mutation disabled with --no-mutation"}
         for ident, criterion_result in criteria_results.items():
             names = criterion_result["covering_tests"]
             reached: set[tuple[str, int]] = set()

@@ -1,9 +1,11 @@
 import json
 import tempfile
 import unittest
+from unittest import mock
 from pathlib import Path
 
 from projectmind.intelligence import _conventions, _scan_python, analyze_impact, convention_drift, duplicate_functions, scan_repository
+from projectmind.js_adapters import run_stryker
 
 
 class IntelligenceTests(unittest.TestCase):
@@ -72,6 +74,20 @@ class IntelligenceTests(unittest.TestCase):
         drift = convention_drift(knowledge, ["api.py"])
         self.assertEqual(drift[0]["kind"], "response_format_drift")
         self.assertTrue(drift[0]["pinned"])
+
+    def test_javascript_scan_and_stryker_report_honest_optional_status(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "web.js").write_text("export function save() {}", encoding="utf-8")
+            record = scan_repository(root)
+            if "web.js" in record["not_extracted"]:
+                self.assertIn("tree-sitter", record["not_extracted"]["web.js"])
+            else:
+                self.assertEqual(record["files"]["web.js"]["parser"], "tree-sitter")
+            with mock.patch("projectmind.js_adapters.shutil.which", return_value=None):
+                result = run_stryker(root, ["web.js"])
+            self.assertEqual(result["status"], "skipped")
+            self.assertEqual(result["reason"], "Stryker CLI is not installed")
 
 
 if __name__ == "__main__":

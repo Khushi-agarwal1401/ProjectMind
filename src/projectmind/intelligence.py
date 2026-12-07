@@ -130,7 +130,11 @@ def scan_repository(root: Path, output: Path | None = None) -> dict[str, Any]:
         elif rel.endswith(".sql"):
             record["tables"] = sorted(set(re.findall(r"(?i)\bCREATE\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?[\"`\[]?([\w.]+)", text)))
         else:
-            not_extracted[rel] = "JavaScript and TypeScript facts need the optional tree-sitter adapter"
+            from .js_adapters import AdapterUnavailable, tree_sitter_facts
+            try:
+                record.update(tree_sitter_facts(rel, text))
+            except AdapterUnavailable as exc:
+                not_extracted[rel] = str(exc)
         records[rel] = record
     records = {path: value for path, value in records.items() if path in found}
     graph = {record["module"]: record.get("depends_on", []) for record in records.values() if record.get("module")}

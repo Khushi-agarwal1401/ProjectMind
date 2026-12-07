@@ -15,6 +15,7 @@ CATALOG = {
     "failing_after": ("This check fails on the new version.", "The changed behavior is currently broken or its assertion is unmet.", "Inspect the captured failure and fix the implementation or contract mismatch."),
     "flaky": ("This check produced inconsistent results across reruns.", "Unstable evidence cannot establish whether the behavior works.", "Remove the nondeterminism and rerun verification."),
     "unclassified": ("The check could not be classified from its available results.", "Missing or incomplete results cannot prove the behavior.", "Inspect collection and execution output, then rerun the check."),
+    "adversarial_replay": ("Repeated adversarial input produced the same error or failed request.", "The behavior may fail consistently on unusual input or repeated actions.", "Replay the attached steps, inspect the trace, and fix or document the behavior."),
     "unproven": ("No executable evidence proves this criterion.", "The requirement may be incomplete or broken.", "Add and run a check tagged for this criterion."),
     "weakly_proven": ("Only weak evidence supports this criterion.", "The available check does not reliably distinguish the new behavior.", "Add a discriminating check."),
     "proven": ("A discriminating check passed consistently.", "The criterion has direct evidence against the baseline.", "Review its linked evidence."),

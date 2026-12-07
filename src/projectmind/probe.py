@@ -25,6 +25,7 @@ def adversarial_probe(url: str, evidence_dir: Path, *, allow_remote: bool = Fals
         return {"status": "skipped", "reason": "skipped: browser not available (Playwright is not installed)", "findings": [], "evidence": []}
 
     evidence_dir.mkdir(parents=True, exist_ok=True)
+    from .diagnostics import _scrub
     runs = []
     for replay in range(2):
         errors: list[str] = []
@@ -39,17 +40,21 @@ def adversarial_probe(url: str, evidence_dir: Path, *, allow_remote: bool = Fals
             context = browser.new_context()
             page = context.new_page()
             page.set_default_timeout(timeout_ms)
-            page.on("pageerror", lambda error: errors.append(str(error)[:300]))
-            page.on("console", lambda message: errors.append(message.text[:300]) if message.type == "error" else None)
-            page.on("requestfailed", lambda request: failed_requests.append(request.url[:300]))
-            page.on("response", lambda response: server_errors.append({"url": response.url[:300], "status": response.status}) if response.status >= 500 else None)
+            page.on("pageerror", lambda error: errors.append(_scrub(str(error)[:300])))
+            page.on("console", lambda message: errors.append(_scrub(message.text[:300])) if message.type == "error" else None)
+            page.on("requestfailed", lambda request: failed_requests.append(_scrub(request.url[:300])))
+            page.on("response", lambda response: server_errors.append({"url": _scrub(response.url[:300]), "status": response.status}) if response.status >= 500 else None)
             context.tracing.start(screenshots=True, snapshots=True, sources=False)
             try:
                 response = page.goto(url, wait_until="domcontentloaded", timeout=timeout_ms)
                 evidence_dir.joinpath(f"replay-{replay + 1}-before.png").write_bytes(page.screenshot(full_page=True))
                 dom_path = evidence_dir / f"replay-{replay + 1}.html"
-                dom_path.write_text(page.content(), encoding="utf-8")
-                controls = page.locator("input:not([type=hidden]),textarea,select").all()
+                dom_path.write_text(_scrub(page.content()), encoding="utf-8")
+                try:
+                    evidence_dir.joinpath(f"replay-{replay + 1}-accessibility.txt").write_text(_scrub(page.locator("body").aria_snapshot()), encoding="utf-8")
+                except Exception:
+                    evidence_dir.joinpath(f"replay-{replay + 1}-accessibility.txt").write_text("Accessibility snapshot unavailable in this Playwright version.\n", encoding="utf-8")
+                controls = page.locator("input:not([type=hidden]),textarea,select,[role=textbox],[role=combobox],[role=spinbutton],[contenteditable=true]").all()
                 steps = []
                 for index, control in enumerate(controls[:20]):
                     kind = control.get_attribute("type") or control.evaluate("el => el.tagName.toLowerCase()")
@@ -93,16 +98,29 @@ def adversarial_probe(url: str, evidence_dir: Path, *, allow_remote: bool = Fals
                              "failed_requests": sorted(set(failed_requests)), "server_errors": server_errors, "steps": []})
             finally:
                 context.tracing.stop(path=str(trace_path))
+                import zipfile
+                scrubbed_trace = trace_path.with_suffix(".scrubbed.zip")
+                with zipfile.ZipFile(trace_path) as original, zipfile.ZipFile(scrubbed_trace, "w", zipfile.ZIP_DEFLATED) as safe:
+                    for info in original.infolist():
+                        content = original.read(info.filename)
+                        if info.filename.endswith((".json", ".html", ".txt")):
+                            content = _scrub(content.decode("utf-8", "replace")).encode("utf-8")
+                        safe.writestr(info, content)
+                scrubbed_trace.replace(trace_path)
                 context.close()
                 browser.close()
     signatures = []
     for key in ("errors", "failed_requests", "server_errors"):
-        signatures.append((key, tuple(json.dumps(item, sort_keys=True) for item in runs[0].get(key, []))))
-    second = {key: tuple(json.dumps(item, sort_keys=True) for item in runs[1].get(key, [])) for key, _ in signatures}
+        signature = (runs[0].get("status"), tuple(json.dumps(item, sort_keys=True) for item in runs[0].get("steps", [])),
+                     tuple(sorted(json.dumps(item, sort_keys=True) for item in runs[0].get(key, []))))
+        signatures.append((key, signature))
+    second = {key: (runs[1].get("status"), tuple(json.dumps(item, sort_keys=True) for item in runs[1].get("steps", [])),
+                    tuple(sorted(json.dumps(item, sort_keys=True) for item in runs[1].get(key, [])))) for key, _ in signatures}
     findings = [{"kind": "adversarial_replay", "severity": "medium", "summary": f"Repeated {key} reproduced identically on both replays.",
-                 "evidence": [f"replay-{index + 1}.zip" for index in range(2)], "reproduction_steps": runs[0]["steps"]}
+                 "evidence": [f"replay-{index + 1}.zip" for index in range(2)], "reproduction_steps": runs[0]["steps"],
+                 "replay_command": f"projectmind probe {url!r} --yes --out {str(evidence_dir.parent)!r}"}
                 for key, signature in signatures if all(run.get("status") != "incomplete" for run in runs) and signature and signature == second.get(key)]
     return {"status": "complete" if all(run.get("status") != "incomplete" for run in runs) else "incomplete",
             "replays": runs, "findings": findings,
             "evidence": sorted(path.name for path in evidence_dir.iterdir()),
-            "limits": ["Only the first 20 visible form controls were probed.", "Secret patterns are not yet scrubbed from captured browser evidence."]}
+            "limits": ["Only the first 20 visible form controls were probed.", "Screenshots may show information displayed by the page even though text artifacts are scrubbed."]}
