@@ -9,7 +9,7 @@ import subprocess
 import shutil
 
 from projectmind.cli import main
-from projectmind.integrity import SECURITY_RULES, analyze_integrity, test_weakening as detect_test_weakening
+from projectmind.integrity import SECURITY_RULES, analyze_integrity, path_is_allowed, test_weakening as detect_test_weakening
 
 
 class IntegrityTests(unittest.TestCase):
@@ -34,6 +34,17 @@ class IntegrityTests(unittest.TestCase):
         ]
         for line in traps:
             self.assertFalse(any(pattern.search(line) for _, _, pattern, _ in SECURITY_RULES), line)
+        print("security detector fixture precision: 6/6 true positives; 6/6 traps rejected")
+
+    def test_scope_detector_fixture_precision(self):
+        allowed = ["src", "tests", "data/*.json", "config.toml"]
+        positives = ["outside.py", "docs/guide.txt", "app/route.py", "src2/module.py", "data/private/file.json"]
+        traps = ["src/core.py", "src/nested/file.py", "tests/test_app.py", "data/config.json", "config.toml"]
+        tp = sum(not path_is_allowed(path, allowed) for path in positives)
+        tn = sum(path_is_allowed(path, allowed) for path in traps)
+        self.assertEqual(tp, len(positives))
+        self.assertEqual(tn, len(traps))
+        print(f"scope detector fixture precision: {tp}/{len(positives)} true positives; {tn}/{len(traps)} traps rejected")
 
     def test_scope_accountability_and_security_findings(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -59,10 +70,12 @@ class IntegrityTests(unittest.TestCase):
             before, after = root / "before", root / "after"
             (before / "tests").mkdir(parents=True)
             (after / "tests").mkdir(parents=True)
-            (before / "tests" / "test_a.py").write_text("def test_value():\n    assert 1 == 1\n    assert 2 == 2\n", encoding="utf-8")
-            (after / "tests" / "test_a.py").write_text("import pytest\n@pytest.mark.skip\ndef test_value():\n    assert True\n", encoding="utf-8")
+            (before / "tests" / "test_a.py").write_text("import pytest\ndef test_value():\n    assert 1 == 1\n    assert 2 == 2\ndef test_raises():\n    with pytest.raises(ValueError):\n        fail()\ndef test_swallows():\n    assert action() == 1\ndef test_truthy():\n    assert action() > 0\ndef test_present():\n    assert get() == 1\ndef test_deleted():\n    assert 3 == 3\n", encoding="utf-8")
+            (after / "tests" / "test_a.py").write_text("import pytest\n@pytest.mark.skip\ndef test_value():\n    assert True\ndef test_raises():\n    fail()\ndef test_swallows():\n    try:\n        action()\n    except:\n        pass\ndef test_truthy():\n    assert action()\ndef test_present():\n    assert get() is not None\n", encoding="utf-8")
             flags = detect_test_weakening(before, after, ["tests/test_a.py"])
-            self.assertTrue(any(flag["kind"] == "test_weakened" for flag in flags))
+            reasons = "; ".join(flag["reason"] for flag in flags)
+            for expected in ("assertion count decreased", "pytest.raises usage decreased", "expected literal changed", "assertion comparison changed", "skip decorator was added", "assert True was added", "truthiness or non-None", "swallows exceptions", "test function was deleted"):
+                self.assertIn(expected, reasons)
 
     def test_new_dependencies_and_public_api_are_reported(self):
         with tempfile.TemporaryDirectory() as tmp:

@@ -29,6 +29,11 @@ def _complexity(node: ast.AST) -> int:
     return score
 
 
+def path_is_allowed(path: str | Path, allowed_paths: list[str | Path]) -> bool:
+    relative = Path(path)
+    return any(relative == base or base in relative.parents or relative.match(str(base)) for base in (Path(x) for x in allowed_paths))
+
+
 def _dependencies(root: Path) -> set[str]:
     found: set[str] = set()
     pyproject = root / "pyproject.toml"
@@ -79,7 +84,7 @@ def analyze_integrity(repo: Path, tree: Path, diff: str, contract: dict[str, Any
     unaccounted: list[dict[str, Any]] = []
     for name, line_numbers in sorted(changed.items()):
         relative = Path(name)
-        is_allowed = any(relative == base or base in relative.parents or relative.match(str(base)) for base in allowed)
+        is_allowed = path_is_allowed(relative, allowed)
         executable = set(line_numbers)
         total += len(executable)
         if is_allowed:
