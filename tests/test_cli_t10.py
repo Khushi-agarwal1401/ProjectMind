@@ -8,11 +8,15 @@ import unittest
 import zipfile
 from pathlib import Path
 
-from projectmind.cli import _apply_acceptances, _flag_id, main
+from projectmind.cli import _apply_acceptances, _flag_id, _parser, main
 from projectmind.engine import gate
 
 
 class T10CommandTests(unittest.TestCase):
+    def test_probe_result_command_exposes_stable_json_flag(self):
+        args = _parser().parse_args(["probe", "http://localhost:8000", "--json"])
+        self.assertTrue(args.json)
+
     def invoke(self, root, args, stdin=None):
         previous = Path.cwd()
         out = io.StringIO()

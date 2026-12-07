@@ -154,6 +154,7 @@ def _parser() -> argparse.ArgumentParser:
     probe.add_argument("--out", default=None)
     probe.add_argument("--yes", action="store_true", help="acknowledge that the probe may submit forms")
     probe.add_argument("--allow-remote", action="store_true")
+    probe.add_argument("--json", action="store_true")
     debug = subs.add_parser("debug-bundle", help="write an opt-in, redacted, source-free diagnostic bundle")
     debug.add_argument("--out", default=".projectmind/debug-bundle.zip")
     debug.add_argument("--json", action="store_true")
