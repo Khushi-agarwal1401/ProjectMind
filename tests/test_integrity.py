@@ -82,8 +82,11 @@ class IntegrityTests(unittest.TestCase):
             (after / "tests" / "test_a.py").write_text("import pytest\n@pytest.mark.skip\ndef test_value():\n    assert True\ndef test_raises():\n    fail()\ndef test_swallows():\n    try:\n        action()\n    except:\n        pass\ndef test_truthy():\n    assert action()\ndef test_present():\n    assert get() is not None\n", encoding="utf-8")
             flags = detect_test_weakening(before, after, ["tests/test_a.py"])
             reasons = "; ".join(flag["reason"] for flag in flags)
-            for expected in ("assertion count decreased", "pytest.raises usage decreased", "expected literal changed", "assertion comparison changed", "skip decorator was added", "assert True was added", "truthiness or non-None", "swallows exceptions", "test function was deleted"):
+            for expected in ("assertion count decreased", "pytest.raises usage decreased", "expected literal changed", "assertion comparison changed", "skip, skipif or xfail decorator was added", "assert True was added", "truthiness or non-None", "swallows exceptions", "test function was deleted"):
                 self.assertIn(expected, reasons)
+            for flag in flags:
+                self.assertLessEqual(len(flag.get("before", [])), 5)
+                self.assertLessEqual(len(flag.get("after", [])), 5)
 
     def test_new_dependencies_and_public_api_are_reported(self):
         with tempfile.TemporaryDirectory() as tmp:

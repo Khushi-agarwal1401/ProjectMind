@@ -32,6 +32,9 @@ CATALOG = {
     "unused_new_code": ("New code has no detected callers.", "It may be dead code or an unfinished feature.", "Remove it or add a real caller and a check."),
     "overridden_existing_code": ("Existing code outside the approved paths was replaced or removed.", "A behavior the contract may expect to preserve could have been overwritten.", "Compare this location with the preserve list and explicitly approve intended changes."),
     "unknown_criterion_tag": ("A test tag names a criterion missing from the contract.", "The test cannot prove a behavior the approved requirements do not define.", "Correct the tag or add the missing criterion and approve a new contract version."),
+    "duplicate_code": ("A changed function closely matches another function.", "Duplicated logic can drift and increase the cost of fixing defects.", "Reuse the existing function or explain why the implementation must differ."),
+    "response_format_drift": ("A changed route uses a different response shape from the established pattern.", "Clients may receive inconsistent responses across routes.", "Match the established response envelope or document the intentional change."),
+    "error_style_drift": ("A changed module raises a different exception style from the established pattern.", "Callers may need inconsistent error handling.", "Use the established exception style or document the intentional change."),
 }
 
 def explain(key: str) -> dict[str, str]:

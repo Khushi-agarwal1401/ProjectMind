@@ -23,7 +23,7 @@ from .claims import analyze_claims, reliability_ledger
 from .probe import adversarial_probe
 from .diagnostics import create_debug_bundle, sqlite_backup
 from .spreadsheet import audit_sheet
-from .engine import ProjectMindError, canonical_json, gate, report_for, run, sha256
+from .engine import ProjectMindError, canonical_json, gate, grade_evidence, report_for, run, sha256
 from .explanations import CATALOG, explain
 from .verification import compare_behavior_checks, compare_tests
 
@@ -211,6 +211,31 @@ def _demo(name: str, destination: Path) -> dict:
         if name == "strong":
             base_code += "\ndef apply_discount(amount, percent):\n    return amount\n"
         (repo / "shop" / "cart.py").write_text(base_code, encoding="utf-8")
+        if name == "drift":
+            route_fixture = """class ApiError(Exception):
+    pass
+def route(path):
+    def decorate(fn):
+        return fn
+    return decorate
+@route('/a')
+def route_a():
+    return {'data': 1, 'error': None}
+@route('/b')
+def route_b():
+    return {'data': 2, 'error': None}
+@route('/c')
+def route_c():
+    return {'data': 3, 'error': None}
+def format_price(value):
+    cents = round(value * 100)
+    dollars = cents // 100
+    remainder = cents % 100
+    text = str(dollars)
+    suffix = str(remainder).zfill(2)
+    return text + '.' + suffix
+"""
+            (repo / "shop" / "api.py").write_text(route_fixture, encoding="utf-8")
         weak_test = '"""covers: AC-1"""\nfrom shop.cart import total\ndef test_existing_total():\n    assert total([40, 60]) == 100\n'
         (repo / "tests" / "test_total.py").write_text(weak_test, encoding="utf-8")
         if name == "drift":
@@ -237,6 +262,19 @@ def _demo(name: str, destination: Path) -> dict:
         else:
             (repo / "tests" / "test_total.py").write_text("from shop.cart import total\ndef test_existing_total():\n    assert True\n", encoding="utf-8")
             (repo / "app.py").write_text("def new_route(request_data):\n    return eval(request_data)\n", encoding="utf-8")
+            route_fixture += """@route('/new')
+def new_route(request_data):
+    return {'payload': eval(request_data)}
+def price_string(amount):
+    cents = round(amount * 100)
+    dollars = cents // 100
+    remainder = cents % 100
+    text = str(dollars)
+    suffix = str(remainder).zfill(2)
+    return text + '.' + suffix
+"""
+            (repo / "shop" / "api.py").write_text(route_fixture, encoding="utf-8")
+            (repo / "shop" / "cart.py").write_text("def total(items):\n    return len(items)\n", encoding="utf-8")
             (repo / "pyproject.toml").write_text("[project]\nname = 'sample-shop'\nversion = '0.0.1'\ndependencies = ['example-package>=1']\n", encoding="utf-8")
         for cmd in (["git", "add", "."], ["git", "commit", "-qm", "change"]):
             proc = run(cmd, repo)
@@ -245,10 +283,16 @@ def _demo(name: str, destination: Path) -> dict:
         evidence = compare_tests(repo, "HEAD~1", "HEAD", timeout=30, max_mutants=30)
         if name == "drift":
             flags = evidence["integrity"]["flags"]
+            for test_name in evidence["preserved_behavior"]["failures"]:
+                flags.append({"kind": "behavior_changed", "severity": "high", "test": test_name,
+                              "explanation": "A base-version test failed against head code; existing behavior changed."})
             for flag in flags:
                 if flag.get("kind") in CATALOG:
                     flag["plain_language"] = explain(flag["kind"])
-            trust = "Low" if any(item["kind"] == "test_weakened" for item in flags) else "Unverified"
+            trust = grade_evidence(evidence["head"]["status"], evidence["regressions"], bool(evidence["flaky_tests"]),
+                                   evidence["coverage"]["ratio"], evidence["mutation"]["kill_rate"],
+                                   [item["classification"] for item in evidence["tests"].values()],
+                                   weakened_tests=any(item["kind"] == "test_weakened" for item in flags))
             verdict, reasons = gate(trust, flags, contract_complete=False)
             report = {"schema_version": 1, "demo": name, "tests": evidence, "coverage": evidence["coverage"], "mutation": evidence["mutation"],
                       "integrity": evidence["integrity"], "accountability": evidence["integrity"]["accountability"], "flags": flags,
@@ -257,20 +301,8 @@ def _demo(name: str, destination: Path) -> dict:
             _write_report(destination, report)
             return report
         classes = [item["classification"] for item in evidence["tests"].values()]
-        has_any = any(x in {"discriminating", "weak_discriminating"} for x in classes)
-        has_strong = "discriminating" in classes
-        ratio = evidence["coverage"]["ratio"]
-        kill = evidence["mutation"]["kill_rate"]
-        if evidence["regressions"] or evidence["head"]["status"] == "failed":
-            trust = "Broken"
-        elif evidence["head"]["status"] != "passed" or ratio is None or ratio < .5 or not has_any:
-            trust = "Unverified"
-        elif ratio >= .8 and kill is not None and kill >= .8 and has_strong:
-            trust = "High"
-        elif ratio >= .8 and (kill is None or kill >= .5):
-            trust = "Medium"
-        else:
-            trust = "Low"
+        trust = grade_evidence(evidence["head"]["status"], evidence["regressions"], bool(evidence["flaky_tests"]),
+                               evidence["coverage"]["ratio"], evidence["mutation"]["kill_rate"], classes)
         statuses = {}
         tagged_modules = {}
         for test_file in (repo / "tests").glob("test_*.py"):
@@ -625,6 +657,9 @@ def main(argv: list[str] | None = None) -> int:
             report["agent"] = args.agent
             test_evidence = compare_tests(root, args.base, args.head, args.timeout, max_mutants=max(0, args.max_mutants), mutation=not args.no_mutation, test_paths=args.tests, contract=contract_info, reruns=max(0, args.reruns))
             report["tests"] = test_evidence
+            report["changed_lines"] = test_evidence["changed_lines"]
+            if not test_evidence["selected_test_files"]:
+                report["verification_reason"] = "no tests accompany this change"
             report["coverage"] = test_evidence["coverage"]
             report["mutation"] = test_evidence["mutation"]
             report["preserved_behavior"] = test_evidence["preserved_behavior"]
@@ -673,22 +708,9 @@ def main(argv: list[str] | None = None) -> int:
                     flag["plain_language"] = explain(flag["kind"])
             classes = [item["classification"] for item in test_evidence["tests"].values()]
             behavior_classes = [item.get("classification") for item in behavior_evidence["criteria"].values()]
-            has_discriminating = "discriminating" in classes or "discriminating" in behavior_classes
-            has_any_discriminating = has_discriminating or "weak_discriminating" in classes or "non_discriminating" in behavior_classes
-            ratio = test_evidence["coverage"]["ratio"]
-            kill_rate = test_evidence["mutation"]["kill_rate"]
-            if test_evidence["regressions"] or test_evidence["head"]["status"] == "failed" or "broken" in behavior_classes:
-                trust = "Broken"
-            elif test_evidence["head"]["status"] not in {"passed", "no_tests", "skipped"} or test_evidence["flaky_tests"] or "flaky" in behavior_classes or ratio is None or ratio < .5 or not has_any_discriminating:
-                trust = "Unverified"
-            elif ratio >= .8 and kill_rate is not None and kill_rate >= .8 and has_discriminating:
-                trust = "High"
-            elif ratio >= .8 and (kill_rate is None or kill_rate >= .5):
-                trust = "Medium"
-            elif ratio < .8 or (kill_rate is not None and kill_rate < .5):
-                trust = "Low"
-            else:
-                trust = "Medium"
+            trust = grade_evidence(test_evidence["head"]["status"], test_evidence["regressions"], bool(test_evidence["flaky_tests"]),
+                                   test_evidence["coverage"]["ratio"], test_evidence["mutation"]["kill_rate"], classes, behavior_classes,
+                                   weakened_tests=any(flag.get("kind") == "test_weakened" for flag in report["flags"]))
             report["trust_grade"] = trust
             if contract_info:
                 report["contract"] = {"id": contract_info.get("id"), "allowed_paths": contract_info.get("allowed_paths", []),
@@ -696,9 +718,6 @@ def main(argv: list[str] | None = None) -> int:
             is_complete = bool(contract_info and approved_current and completeness(contract_info)["valid"])
             criteria_proven = bool(test_evidence["criteria"]) and all(item["status"] == "proven" for item in test_evidence["criteria"].values())
             contract_warnings = bool(contract_info and completeness(contract_info)["warnings"])
-            if any(flag.get("kind") == "test_weakened" for flag in report["flags"]) and trust not in {"Broken", "Unverified"}:
-                trust = "Low"
-                report["trust_grade"] = trust
             report["gate"]["verdict"], report["gate"]["reasons"] = gate(trust, report["flags"], is_complete, tampered=check_status["tampered"], criteria_proven=criteria_proven, contract_warnings=contract_warnings)
             report["explanations"] = {key: explain(key) for key in CATALOG}
             for flag in report["flags"]:

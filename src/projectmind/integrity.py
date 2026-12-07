@@ -13,7 +13,7 @@ from .engine import changed_lines
 
 SECURITY_RULES = (
     ("SEC-1", "high", re.compile(r"\b(?:eval|exec)\s*\((?!\s*['\"])"), "dynamic evaluation can execute untrusted input"),
-    ("SEC-2", "high", re.compile(r"(?:subprocess\.[A-Za-z_]+|os\.system)\s*\([^\n]*shell\s*=\s*True|os\.system\s*\(\s*[A-Za-z_]"), "shell execution can interpret untrusted commands"),
+    ("SEC-2", "high", re.compile(r"(?:subprocess\.[A-Za-z_]+\s*\([^\n]*shell\s*=\s*True|os\.system\s*\()"), "shell execution can interpret untrusted commands"),
     ("SEC-3", "high", re.compile(r"(?:pickle|marshal)\.loads\s*\(|yaml\.load\s*\((?![^\n]*SafeLoader)"), "unsafe deserialization can execute crafted content"),
     ("SEC-4", "high", re.compile(r"\b(?:password|secret|token|api_key)\w*\s*=\s*(['\"])(?=.{8,}\1)" , re.I), "a credential-like literal was assigned; value is masked"),
     ("SEC-5", "high", re.compile(r"\.execute\s*\(\s*(?:f['\"]|['\"][^'\"]*%s|['\"][^'\"]*\.format)"), "SQL may be assembled from input"),
@@ -103,13 +103,14 @@ def _public_functions(root: Path) -> set[str]:
 
 def analyze_integrity(repo: Path, tree: Path, diff: str, contract: dict[str, Any] | None = None,
                       base_tree: Path | None = None, selected_tests: list[str] | None = None) -> dict[str, Any]:
-    changed = changed_lines(diff)
+    changed = changed_lines(diff, tree)
     allowed = [Path(str(x)) for x in (contract or {}).get("allowed_paths", [])]
     contract_text = json.dumps(contract or {}, ensure_ascii=False)
     selected_text = "\n".join((tree / name).read_text(encoding="utf-8", errors="ignore") for name in (selected_tests or []) if (tree / name).is_file())
     flags: list[dict[str, Any]] = []
     total = allowed_count = 0
     unaccounted: list[dict[str, Any]] = []
+    modified_functions: list[dict[str, Any]] = []
     for name, line_numbers in sorted(changed.items()):
         relative = Path(name)
         path = tree / relative
@@ -125,6 +126,14 @@ def analyze_integrity(repo: Path, tree: Path, diff: str, contract: dict[str, Any
                         for number in line_numbers:
                             if node.lineno <= number <= node.end_lineno:
                                 symbol_lines.setdefault(number, set()).add(node.name)
+                if base_tree is not None and (base_tree / relative).is_file():
+                    old_ast = ast.parse((base_tree / relative).read_text(encoding="utf-8"))
+                    old_names = {node.name for node in ast.walk(old_ast) if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))}
+                    preserve = (contract or {}).get("preserve", [])
+                    for node in ast.walk(module_ast):
+                        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name in old_names and any(node.lineno <= number <= node.end_lineno for number in line_numbers):
+                            modified_functions.append({"file": name, "symbol": node.name, "line": node.lineno,
+                                                       "preserved": any(_named(str(item), node.name) for item in preserve)})
             except (OSError, UnicodeDecodeError, SyntaxError):
                 pass
         for line in sorted(executable):
@@ -198,7 +207,8 @@ def analyze_integrity(repo: Path, tree: Path, diff: str, contract: dict[str, Any
                 flags.append({"id": f"unused:{symbol}", "kind": "unused_new_code", "severity": "low", "symbol": symbol,
                               "explanation": "This new function or class is not referenced elsewhere in the repository."})
     notes = ["large_change: more than 400 changed executable lines"] if total > 400 else []
-    return {"flags": flags, "notes": notes, "accountability": {"ratio": ratio, "accounted_lines": allowed_count, "changed_lines": total, "unaccounted_lines": unaccounted}}
+    return {"flags": flags, "notes": notes, "accountability": {"ratio": ratio, "accounted_lines": allowed_count, "changed_lines": total, "unaccounted_lines": unaccounted},
+            "modified_existing_functions": modified_functions}
 
 
 def test_weakening(before: Path, after: Path, changed_test_files: list[str]) -> list[dict[str, Any]]:
@@ -215,9 +225,17 @@ def test_weakening(before: Path, after: Path, changed_test_files: list[str]) -> 
             continue
         def funcs(tree: ast.AST) -> dict[str, ast.AST]:
             return {node.name: node for node in ast.walk(tree) if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name.startswith("test_")}
+        def snippet(path: Path, node: ast.AST) -> list[str]:
+            try:
+                lines = path.read_text(encoding="utf-8").splitlines()
+            except (OSError, UnicodeDecodeError):
+                return []
+            start = max(0, node.lineno - 1)
+            return lines[start:min(len(lines), start + 5)]
         old_funcs, new_funcs = funcs(old_tree), funcs(new_tree)
         for name in sorted(set(old_funcs) - set(new_funcs)):
-            flags.append({"kind": "test_weakened", "severity": "high", "file": filename, "test": name, "reason": "test function was deleted"})
+            flags.append({"kind": "test_weakened", "severity": "high", "file": filename, "test": name, "reason": "test function was deleted",
+                          "before": snippet(old_path, old_funcs[name]), "after": []})
         for name in sorted(set(old_funcs) & set(new_funcs)):
             old, new = old_funcs[name], new_funcs[name]
             old_asserts = sum(isinstance(n, ast.Assert) for n in ast.walk(old))
@@ -242,10 +260,16 @@ def test_weakening(before: Path, after: Path, changed_test_files: list[str]) -> 
                     if not any(isinstance(n, ast.Assert) and ast.dump(n.test) == ast.dump(assertion.test) for n in ast.walk(old)):
                         reasons.append("assertion now checks only truthiness or non-None")
                         break
-            old_decorators = ast.dump(ast.Module(body=old.decorator_list, type_ignores=[]))
-            new_decorators = ast.dump(ast.Module(body=new.decorator_list, type_ignores=[]))
-            if "skip" not in old_decorators and "skip" in new_decorators:
-                reasons.append("skip decorator was added")
+            def skip_decorators(node: ast.AST) -> set[str]:
+                names = set()
+                for decorator in getattr(node, "decorator_list", []):
+                    target = decorator.func if isinstance(decorator, ast.Call) else decorator
+                    name = target.attr if isinstance(target, ast.Attribute) else target.id if isinstance(target, ast.Name) else ""
+                    if name in {"skip", "skipif", "xfail"}:
+                        names.add(name)
+                return names
+            if not skip_decorators(old) and skip_decorators(new):
+                reasons.append("skip, skipif or xfail decorator was added")
             if any(isinstance(n, ast.Assert) and isinstance(n.test, ast.Constant) and n.test.value is True for n in ast.walk(new)) and not any(isinstance(n, ast.Assert) and isinstance(n.test, ast.Constant) and n.test.value is True for n in ast.walk(old)):
                 reasons.append("assert True was added")
             for node in ast.walk(new):
@@ -253,5 +277,6 @@ def test_weakening(before: Path, after: Path, changed_test_files: list[str]) -> 
                     if not any(isinstance(n, ast.Try) and any((h.type is None or isinstance(h.type, ast.Name) and h.type.id == "Exception") and any(isinstance(x, ast.Pass) for x in h.body) for h in n.handlers) for n in ast.walk(old)):
                         reasons.append("test body now swallows exceptions")
             if reasons:
-                flags.append({"kind": "test_weakened", "severity": "high", "file": filename, "test": name, "reason": "; ".join(reasons)})
+                flags.append({"kind": "test_weakened", "severity": "high", "file": filename, "test": name, "reason": "; ".join(reasons),
+                              "before": snippet(old_path, old), "after": snippet(new_path, new)})
     return flags

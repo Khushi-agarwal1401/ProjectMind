@@ -1,6 +1,6 @@
 import unittest
 
-from projectmind.engine import changed_lines, classify_test, gate, grade, mutation_candidates
+from projectmind.engine import changed_lines, classify_test, gate, grade, grade_evidence, mutation_candidates
 from projectmind.explanations import CATALOG, explain
 
 
@@ -56,6 +56,14 @@ def run():
         self.assertEqual(gate("High", [], True, criteria_proven=False)[0], "REVIEW")
         self.assertEqual(gate("High", [], True, contract_warnings=True)[0], "REVIEW")
         self.assertEqual(gate("High", [], True, tampered=True)[0], "BLOCK")
+
+    def test_shared_evidence_grade_thresholds_and_weakening_cap(self):
+        self.assertEqual(grade_evidence("passed", [], False, .9, .9, ["discriminating"]), "High")
+        self.assertEqual(grade_evidence("passed", [], False, .9, .6, ["discriminating"]), "Medium")
+        self.assertEqual(grade_evidence("passed", [], False, .9, .9, ["non_discriminating"]), "Low")
+        self.assertEqual(grade_evidence("passed", [], False, None, None, []), "Unverified")
+        self.assertEqual(grade_evidence("passed", [], False, .9, .9, ["discriminating"], weakened_tests=True), "Low")
+        self.assertEqual(grade_evidence("passed", ["case"], False, .9, .9, ["discriminating"]), "Broken")
 
     def test_explanations_have_all_fields(self):
         self.assertTrue(CATALOG)

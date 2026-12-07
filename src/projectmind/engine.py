@@ -150,6 +150,28 @@ def grade(coverage: float | None, kill_rate: float | None, discriminating: bool,
     return "Low"
 
 
+def grade_evidence(head_status: str, regressions: list[str], flaky: bool, coverage: float | None,
+                   kill_rate: float | None, classifications: list[str], behavior: list[str] | None = None,
+                   weakened_tests: bool = False) -> str:
+    """Apply the same measured trust thresholds to CLI verification and demos."""
+    behavior = behavior or []
+    if regressions or head_status == "failed" or "broken" in behavior:
+        result = "Broken"
+    elif (head_status not in {"passed", "no_tests", "skipped"} or flaky or "flaky" in behavior
+          or coverage is None or coverage < .5
+          or not any(label in {"discriminating", "weak_discriminating", "non_discriminating"} for label in classifications)):
+        result = "Unverified"
+    elif coverage >= .8 and kill_rate is not None and kill_rate >= .8 and "discriminating" in classifications:
+        result = "High"
+    elif coverage >= .8 and kill_rate is not None and kill_rate >= .5 and "discriminating" in classifications:
+        result = "Medium"
+    else:
+        result = "Low"
+    if weakened_tests and result not in {"Broken", "Unverified"}:
+        result = "Low"
+    return result
+
+
 def gate(trust_grade: str, flags: list[dict[str, Any]], contract_complete: bool, tampered: bool = False, criteria_proven: bool = True, contract_warnings: bool = False) -> tuple[str, list[str]]:
     reasons = []
     if tampered:
