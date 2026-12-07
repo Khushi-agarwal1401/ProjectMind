@@ -35,6 +35,10 @@ CATALOG = {
     "duplicate_code": ("A changed function closely matches another function.", "Duplicated logic can drift and increase the cost of fixing defects.", "Reuse the existing function or explain why the implementation must differ."),
     "response_format_drift": ("A changed route uses a different response shape from the established pattern.", "Clients may receive inconsistent responses across routes.", "Match the established response envelope or document the intentional change."),
     "error_style_drift": ("A changed module raises a different exception style from the established pattern.", "Callers may need inconsistent error handling.", "Use the established exception style or document the intentional change."),
+    "Verified-High": ("This behavior is verified with strong evidence.", "A discriminating check reached most changed lines and detected most relevant injected faults.", "Review residual risks and the linked evidence before approval."),
+    "Verified-Medium": ("This behavior has useful but incomplete evidence.", "A discriminating check passed, while coverage or mutation evidence is below the high threshold or unavailable.", "Add focused checks for uncovered lines or surviving mutants."),
+    "Low-Confidence": ("This behavior has weak evidence.", "The check did not distinguish old from new code, missed changed lines, or failed to detect injected faults.", "Improve the assertion and add direct coverage for the behavior."),
+    "Flaky": ("This behavior produced inconsistent results across reruns.", "An inconsistent check cannot establish a stable result.", "Remove the source of nondeterminism and rerun verification."),
 }
 
 def explain(key: str) -> dict[str, str]:

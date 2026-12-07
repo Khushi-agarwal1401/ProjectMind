@@ -14,6 +14,10 @@ class BehaviorCheckTests(unittest.TestCase):
         self.assertFalse(validate_steps(["run python -c pass", "expect_stdout_contains ''"]) ["valid"])
         self.assertTrue(validate_steps(["run python -c 'print(7)'", "expect_stdout_contains 7"]) ["valid"])
 
+    def test_web_dsl_accepts_accessible_and_test_id_selectors(self):
+        for selector in ('role=button[name="Add to cart"]', "label=Discount", "text=Apply", "testid=discount", "css=#discount"):
+            self.assertTrue(validate_steps([f"goto /shop", f"click {selector}", "expect_text Total"])["valid"])
+
     def test_generated_checks_require_approval_and_lock_detects_tampering(self):
         contract = {"schema_version": 1, "id": "CHG-7", "why": "A command must report its result.",
                     "criteria": [{"id": "AC-1", "text": "command prints seven", "steps": ["run python -c 'print(7)'", "expect_stdout_contains 7"]}]}
@@ -52,6 +56,7 @@ class BehaviorCheckTests(unittest.TestCase):
             self.assertEqual(evidence["criteria"]["AC-1"]["before"], "failed")
             self.assertEqual(evidence["criteria"]["AC-1"]["after"], "passed", evidence["criteria"]["AC-1"])
             self.assertEqual(evidence["criteria"]["AC-1"]["classification"], "discriminating")
+            self.assertIn(evidence["criteria"]["AC-1"]["classification"], {"discriminating", "weak_discriminating", "non_discriminating", "broken", "flaky", "unverified"})
 
     @unittest.skipUnless(__import__("shutil").which("git"), "API behavior checks need git")
     def test_local_app_starts_on_base_and_head_and_api_behavior_distinguishes(self):

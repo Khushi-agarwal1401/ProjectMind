@@ -69,6 +69,8 @@ def run():
         self.assertTrue(CATALOG)
         for key in CATALOG:
             self.assertEqual(set(explain(key)), {"meaning", "why_it_matters", "next_step"})
+        for key in ("Verified-High", "Verified-Medium", "Low-Confidence", "Flaky"):
+            self.assertEqual(set(explain(key)), {"meaning", "why_it_matters", "next_step"})
 
     def test_mutation_candidates_are_changed_line_limited_and_stable(self):
         source = "def f(x):\n    if x > 1 and x != 4:\n        return x + 2\n    return False\n"

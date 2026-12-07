@@ -136,6 +136,11 @@ class ProtocolTests(unittest.TestCase):
                 self.assertEqual(report["trust_grade"], "High")
                 self.assertEqual(report["gate"]["verdict"], "PASS")
                 self.assertEqual([v["status"] for v in report["criteria"].values()], ["proven", "proven"])
+                for result in report["criteria"].values():
+                    self.assertIn(result["grade"], {"Verified-High", "Verified-Medium", "Low-Confidence", "Unverified", "Broken", "Flaky"})
+                    self.assertIn("ratio", result["coverage"])
+                    self.assertIn("kill_rate", result["mutation"])
+                    self.assertTrue(result["covering_tests"])
                 head = subprocess.run(["git", "rev-parse", "HEAD"], cwd=repo, check=True, capture_output=True, text=True).stdout.strip()
                 code, approval = self._call(["approve", "--json"])
                 self.assertEqual(code, 0)

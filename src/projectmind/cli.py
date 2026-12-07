@@ -399,7 +399,7 @@ def main(argv: list[str] | None = None) -> int:
                 print(canonical_json(result), end="")
                 return 0
             if args.contract_action == "approve":
-                result = completeness(data)
+                result = completeness(data, require_resolved_questions=True)
                 if not result["valid"]:
                     raise ProjectMindError("Contract approval needs a valid contract: " + "; ".join(result["errors"]))
                 digest = sha256(canonical_json(data).encode("utf-8"))
@@ -411,7 +411,7 @@ def main(argv: list[str] | None = None) -> int:
                 return 0
         if args.command == "start":
             data = load_contract(root / args.file)
-            result = completeness(data)
+            result = completeness(data, require_resolved_questions=True)
             if not result["valid"]:
                 raise ProjectMindError("Cannot start with an incomplete contract: " + "; ".join(result["errors"]))
             approval_path = root / ".projectmind" / "approved.json"
@@ -682,11 +682,13 @@ def main(argv: list[str] | None = None) -> int:
             if check_status["locked"] and not approved_current:
                 check_status["tampered"] = True
                 check_status["reason"] = "check lock is not backed by the current contract approval"
+            evidence_dir = root / ".projectmind" / "runs" / report["run_id"] / "evidence"
             behavior_evidence = ({"criteria": {}, "checks": [], "skipped": [{"reason": "current contract is not approved"}]}
                                  if not approved_current or check_status["tampered"] else
-                                 compare_behavior_checks(root, args.base, args.head, contract_info, check_dir, check_dir / "checks.lock.json", args.timeout, args.reruns))
+                                 compare_behavior_checks(root, args.base, args.head, contract_info, check_dir, check_dir / "checks.lock.json", args.timeout, args.reruns, evidence_dir))
             report["behavior_checks"] = {**check_status, "approved": approved_current}
             report["behavior_results"] = behavior_evidence
+            report["behavior_evidence_dir"] = str(evidence_dir) if evidence_dir.exists() else None
             for criterion_id, behavior in behavior_evidence["criteria"].items():
                 current = report["criteria"].get(criterion_id, {})
                 classification = behavior.get("classification")
@@ -694,9 +696,30 @@ def main(argv: list[str] | None = None) -> int:
                     current["status"] = "broken"
                 elif classification == "discriminating":
                     current["status"] = "proven"
+                elif classification == "weak_discriminating":
+                    current["status"] = "weakly_proven"
                 elif classification == "non_discriminating" and current.get("status") in {None, "unproven"}:
                     current["status"] = "weakly_proven"
+                test_result = test_evidence["criteria"].get(criterion_id, {})
+                if test_result:
+                    behavior["coverage"] = test_result.get("coverage")
+                    behavior["mutation"] = test_result.get("mutation")
+                coverage_ratio = (behavior.get("coverage") or {}).get("ratio")
+                kill_rate = (behavior.get("mutation") or {}).get("kill_rate")
+                if classification == "broken":
+                    behavior["grade"] = "Broken"
+                elif classification == "flaky":
+                    behavior["grade"] = "Flaky"
+                elif classification in {"unverified", "unproven"} or coverage_ratio is None:
+                    behavior["grade"] = "Unverified"
+                elif classification != "discriminating" or coverage_ratio < .8 or kill_rate == 0:
+                    behavior["grade"] = "Low-Confidence"
+                elif behavior.get("mutation", {}).get("skipped") or coverage_ratio >= .8 or kill_rate is not None and kill_rate >= .8:
+                    behavior["grade"] = "Verified-High" if coverage_ratio >= .8 and kill_rate is not None and kill_rate >= .8 else "Verified-Medium"
+                else:
+                    behavior["grade"] = "Low-Confidence"
                 current["behavior_check"] = behavior
+                current["grade"] = behavior.get("grade", current.get("grade", "Unverified"))
                 report["criteria"][criterion_id] = current
             if check_status["tampered"]:
                 report["flags"].append({"kind": "check_tampered", "severity": "high", "explanation": check_status["reason"]})
@@ -716,7 +739,9 @@ def main(argv: list[str] | None = None) -> int:
                 report["contract"] = {"id": contract_info.get("id"), "allowed_paths": contract_info.get("allowed_paths", []),
                                        "approved": approved_current, "completeness": completeness(contract_info)}
             is_complete = bool(contract_info and approved_current and completeness(contract_info)["valid"])
-            criteria_proven = bool(test_evidence["criteria"]) and all(item["status"] == "proven" for item in test_evidence["criteria"].values())
+            criteria_proven = bool(contract_info and contract_info.get("criteria")) and all(
+                report.get("criteria", {}).get(str(item.get("id", "")), {}).get("status") == "proven"
+                for item in contract_info.get("criteria", []))
             contract_warnings = bool(contract_info and completeness(contract_info)["warnings"])
             report["gate"]["verdict"], report["gate"]["reasons"] = gate(trust, report["flags"], is_complete, tampered=check_status["tampered"], criteria_proven=criteria_proven, contract_warnings=contract_warnings)
             report["explanations"] = {key: explain(key) for key in CATALOG}

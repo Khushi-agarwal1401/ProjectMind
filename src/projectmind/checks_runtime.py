@@ -6,6 +6,7 @@ import os
 import shlex
 import subprocess
 import unittest
+from pathlib import Path
 from urllib.request import Request, urlopen
 
 
@@ -71,21 +72,76 @@ def execute_steps(steps: list[dict], base_url: str = "", allowed_env: list[str] 
 
 
 def _execute_browser(steps, base_url, env, sync_playwright):
+    def locator_for(page, selector):
+        if selector.startswith("role="):
+            role, _, name = selector[5:].partition("[")
+            label = name.removeprefix("name=").rstrip("]\"")
+            return page.get_by_role(role, name=label.strip("\"'")) if label else page.get_by_role(role)
+        if selector.startswith("label="):
+            return page.get_by_label(selector[6:])
+        if selector.startswith("text="):
+            return page.get_by_text(selector[5:], exact=True)
+        if selector.startswith("testid="):
+            return page.get_by_test_id(selector[7:])
+        if selector.startswith("css="):
+            return page.locator(selector[4:])
+        return page.locator(selector)
+
     with sync_playwright() as playwright:
         browser = playwright.chromium.launch(headless=True)
-        page = browser.new_page()
-        for step in steps:
-            command, args = step["command"], [str(v) for v in step.get("args", [])]
-            if command == "goto": page.goto(args[0] if args[0].startswith(("http://", "https://")) else base_url.rstrip("/") + "/" + args[0].lstrip("/"))
-            elif command == "click": page.get_by_text(args[0], exact=True).click()
-            elif command == "fill": page.get_by_label(args[0]).fill(args[1])
-            elif command == "press": page.get_by_label(args[0]).press(args[1])
-            elif command == "select": page.get_by_label(args[0]).select_option(args[1])
-            elif command == "expect_text": assert args[0] in page.locator("body").inner_text()
-            elif command == "expect_visible": assert page.get_by_text(args[0], exact=True).is_visible()
-            elif command == "expect_hidden": assert not page.get_by_text(args[0], exact=True).is_visible()
-            elif command == "expect_url": assert args[0] in page.url
-            elif command == "expect_count": assert page.get_by_text(args[0], exact=True).count() == int(args[1])
-            elif command == "reload": page.reload()
-            elif command == "back": page.go_back()
-        browser.close()
+        context = browser.new_context(record_video_dir=None)
+        page = context.new_page()
+        evidence_root = os.environ.get("PROJECTMIND_EVIDENCE_DIR")
+        phase = os.environ.get("PROJECTMIND_EVIDENCE_PHASE", "run")
+        artifact_dir = Path(evidence_root) / phase if evidence_root else None
+        if artifact_dir:
+            artifact_dir.mkdir(parents=True, exist_ok=True)
+        network, console_errors, page_errors = [], [], []
+        page.on("request", lambda request: network.append({"event": "request", "method": request.method, "url": request.url}))
+        page.on("response", lambda response: network.append({"event": "response", "status": response.status, "url": response.url}))
+        page.on("requestfailed", lambda request: network.append({"event": "requestfailed", "url": request.url, "failure": request.failure}))
+        page.on("console", lambda message: console_errors.append(message.text) if message.type == "error" else None)
+        page.on("pageerror", lambda error: page_errors.append(str(error)))
+        trace_path = artifact_dir / "trace.zip" if artifact_dir else None
+        if artifact_dir:
+            context.tracing.start(screenshots=True, snapshots=True, sources=False)
+        try:
+            for index, step in enumerate(steps):
+                command, args = step["command"], [str(v) for v in step.get("args", [])]
+                if index == 0 and artifact_dir:
+                    page.screenshot(path=str(artifact_dir / "before.png"), full_page=True)
+                if command == "goto": page.goto(args[0] if args[0].startswith(("http://", "https://")) else base_url.rstrip("/") + "/" + args[0].lstrip("/"))
+                elif command == "click": locator_for(page, args[0]).click()
+                elif command == "fill": locator_for(page, args[0]).fill(args[1])
+                elif command == "press": locator_for(page, args[0]).press(args[1])
+                elif command == "select": locator_for(page, args[0]).select_option(args[1])
+                elif command == "expect_text": assert args[0] in page.locator("body").inner_text()
+                elif command == "expect_visible": assert locator_for(page, args[0]).is_visible()
+                elif command == "expect_hidden": assert not locator_for(page, args[0]).is_visible()
+                elif command == "expect_url": assert args[0] in page.url
+                elif command == "expect_count": assert locator_for(page, args[0]).count() == int(args[1])
+                elif command == "reload": page.reload()
+                elif command == "back": page.go_back()
+            if artifact_dir:
+                page.screenshot(path=str(artifact_dir / "after.png"), full_page=True)
+                from .diagnostics import _scrub
+                (artifact_dir / "dom.txt").write_text(_scrub(page.locator("html").evaluate("element => element.outerHTML")), encoding="utf-8")
+        finally:
+            if artifact_dir:
+                from .diagnostics import _scrub
+                context.tracing.stop(path=str(trace_path))
+                if trace_path and trace_path.is_file():
+                    import zipfile
+                    scrubbed = trace_path.with_suffix(".scrubbed.zip")
+                    with zipfile.ZipFile(trace_path) as original, zipfile.ZipFile(scrubbed, "w", zipfile.ZIP_DEFLATED) as safe:
+                        for info in original.infolist():
+                            content = original.read(info.filename)
+                            if info.filename.endswith((".json", ".html", ".txt")):
+                                content = _scrub(content.decode("utf-8", "replace")).encode("utf-8")
+                            safe.writestr(info, content)
+                    scrubbed.replace(trace_path)
+                artifacts = {"network": network, "console_errors": console_errors, "page_errors": page_errors,
+                             "url": page.url if not page.is_closed() else ""}
+                (artifact_dir / "network.json").write_text(_scrub(json.dumps(artifacts, sort_keys=True, indent=2)), encoding="utf-8")
+            context.close()
+            browser.close()

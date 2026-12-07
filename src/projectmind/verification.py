@@ -125,7 +125,7 @@ def _stop_app(process: subprocess.Popen) -> None:
 
 
 def compare_behavior_checks(repo: Path, base: str, head: str, contract: dict[str, Any], check_dir: Path,
-                            lock_path: Path, timeout: int = 30, reruns: int = 1) -> dict[str, Any]:
+                           lock_path: Path, timeout: int = 30, reruns: int = 1, evidence_dir: Path | None = None) -> dict[str, Any]:
     """Execute locked CLI behavior checks in isolated snapshots; app-bound DSL stays explicitly skipped."""
     from .checks import check_lock_status
 
@@ -174,7 +174,7 @@ def compare_behavior_checks(repo: Path, base: str, head: str, contract: dict[str
                 target = snapshot / "projectmind_behavior_check.py"
                 target.write_bytes(check_file.read_bytes())
                 destinations.append((snapshot, target))
-            def invoke(snapshot: Path, target: Path, launch_app: bool) -> dict[str, str]:
+            def invoke(snapshot: Path, target: Path, launch_app: bool, phase: str) -> dict[str, str]:
                 process, resolved_url, start_error = (None, app.get("base_url"), None)
                 if launch_app:
                     process, resolved_url, start_error = _start_app(snapshot, app, timeout)
@@ -184,6 +184,9 @@ def compare_behavior_checks(repo: Path, base: str, head: str, contract: dict[str
                        "PYTHONPATH": package_root + os.pathsep + str(snapshot)}
                 if isinstance(resolved_url, str):
                     env["PROJECTMIND_BASE_URL"] = resolved_url
+                if evidence_dir is not None:
+                    env["PROJECTMIND_EVIDENCE_DIR"] = str(evidence_dir / safe_ident)
+                    env["PROJECTMIND_EVIDENCE_PHASE"] = phase
                 for name in app.get("env", []) if isinstance(app.get("env", []), list) else []:
                     if isinstance(name, str) and name.isidentifier() and name in os.environ:
                         env[name] = os.environ[name]
@@ -201,9 +204,10 @@ def compare_behavior_checks(repo: Path, base: str, head: str, contract: dict[str
                     status = "passed" if proc.returncode == 0 else "failed"
                 from .diagnostics import _scrub
                 return {"status": status, "stdout": _scrub(proc.stdout[-4000:]), "stderr": _scrub(proc.stderr[-4000:])}
-            old_result = invoke(*destinations[0], needs_app)
+            old_runs = [invoke(*destinations[0], needs_app, f"base-{index + 1}") for index in range(max(1, min(3, reruns + 1)))]
+            old_result = old_runs[0]
             old_status = old_result["status"]
-            head_runs = [invoke(*destinations[1], needs_app) for _ in range(max(1, min(3, reruns + 1)))]
+            head_runs = [invoke(*destinations[1], needs_app, f"head-{index + 1}") for index in range(max(1, min(3, reruns + 1)))]
             head_statuses = [result["status"] for result in head_runs]
             if "skipped" in head_statuses:
                 classification = "unverified"
@@ -213,7 +217,7 @@ def compare_behavior_checks(repo: Path, base: str, head: str, contract: dict[str
                 classification = "unverified"
                 new_status = "cannot_run"
                 reason = next((result["stderr"] for result in head_runs if result["status"] == "cannot_run"), "app cannot run")
-            elif len(set(head_statuses)) > 1:
+            elif len(set(head_statuses)) > 1 or len({result["status"] for result in old_runs}) > 1:
                 classification = "flaky"
                 new_status = head_statuses[0]
                 reason = "head check produced inconsistent results across reruns"
@@ -224,9 +228,13 @@ def compare_behavior_checks(repo: Path, base: str, head: str, contract: dict[str
                                   "unverified" if new_status == "timed_out" or old_status == "timed_out" else
                                   "discriminating" if old_status == "failed" and new_status == "passed" else
                                   "non_discriminating" if old_status == "passed" and new_status == "passed" else "unverified")
-            criteria[ident] = {"before": old_status, "after": new_status, "before_output": {"stdout": old_result["stdout"], "stderr": old_result["stderr"]},
+            artifact_paths = []
+            if evidence_dir is not None:
+                artifact_paths = [path.relative_to(evidence_dir).as_posix() for path in sorted((evidence_dir / safe_ident).rglob("*")) if path.is_file()]
+            criteria[ident] = {"before": old_status, "after": new_status, "before_reruns": old_runs,
+                               "before_output": {"stdout": old_result["stdout"], "stderr": old_result["stderr"]},
                                "reruns": head_runs,
-                               "classification": classification, "reason": reason}
+                               "classification": classification, "reason": reason, "evidence": artifact_paths}
     return {"criteria": criteria, "checks": sorted(check_files), "skipped": []}
 
 
@@ -379,10 +387,12 @@ def compare_tests(repo: Path, base: str, head: str, timeout: int = 120, max_muta
                     pass
             for criterion in contract.get("criteria", []):
                 ident = str(criterion.get("id", ""))
-                statuses = [value["classification"] for name, value in classifications.items()
-                            if ident in tags_by_module.get(name.split("::", 1)[0], set())]
-                status = "broken" if "failing_after" in statuses else "proven" if "discriminating" in statuses else "weakly_proven" if statuses else "unproven"
-                criteria_results[ident] = {"status": status, "covering_tests": [name for name in classifications if ident in tags_by_module.get(name.split("::", 1)[0], set())]}
+                covering = [name for name in classifications if ident in tags_by_module.get(name.split("::", 1)[0], set())]
+                statuses = [classifications[name]["classification"] for name in covering]
+                status = ("broken" if "failing_after" in statuses else "proven" if "discriminating" in statuses
+                          else "weakly_proven" if any(label in {"weak_discriminating", "non_discriminating"} for label in statuses)
+                          else "unproven")
+                criteria_results[ident] = {"status": status, "covering_tests": covering}
         candidates = []
         if mutation and selected and head_run.get("status") == "passed":
             for name, lines in changed.items():
@@ -424,6 +434,38 @@ def compare_tests(repo: Path, base: str, head: str, timeout: int = 120, max_muta
             skip_reason = "no eligible mutants on changed Python source lines"
         mutation_result = {"considered": len(mutants), "killed": killed, "survivors": [item for item in mutants if item["status"] == "survived"],
                            "kill_rate": killed / len(mutants) if mutants else None, "skipped": bool(skip_reason), "reason": skip_reason, "results": mutants}
+        for ident, criterion_result in criteria_results.items():
+            names = criterion_result["covering_tests"]
+            reached: set[tuple[str, int]] = set()
+            for filename in selected:
+                if not any(test.startswith("tests." + Path(filename).with_suffix("").as_posix().replace("/", ".") + "::") for test in names):
+                    continue
+                for entry in coverage_by_test.get(filename, []):
+                    reached.update((entry["file"], line) for line in entry["lines"])
+            executed_files = {name for name, _ in reached}
+            changed_set = {(name, line) for name, lines in changed.items() if name in executed_files for line in lines}
+            covered_changed = changed_set & reached
+            considered = [item for item in mutants if (item["file"], item["line"]) in covered_changed]
+            killed_for_criterion = sum(item["status"] == "killed" for item in considered)
+            criterion_result["coverage"] = {"changed": len(changed_set), "covered": len(covered_changed),
+                                             "ratio": len(covered_changed) / len(changed_set) if changed_set else None,
+                                             "uncovered": [{"file": name, "line": line} for name, line in sorted(changed_set - reached)]}
+            criterion_result["mutation"] = {"considered": len(considered), "killed": killed_for_criterion,
+                                             "kill_rate": killed_for_criterion / len(considered) if considered else None,
+                                             "survivors": [item for item in considered if item["status"] == "survived"]}
+            classes_for_criterion = [classifications[name]["classification"] for name in names]
+            if "flaky" in classes_for_criterion:
+                criterion_result["grade"] = "Flaky"
+            elif criterion_result["status"] == "broken":
+                criterion_result["grade"] = "Broken"
+            elif not names or criterion_result["coverage"]["ratio"] is None:
+                criterion_result["grade"] = "Unverified"
+            elif "discriminating" not in classes_for_criterion or criterion_result["coverage"]["ratio"] < .8 or considered and killed_for_criterion == 0:
+                criterion_result["grade"] = "Low-Confidence"
+            elif criterion_result["coverage"]["ratio"] >= .8 and (mutation_result["skipped"] or criterion_result["mutation"]["kill_rate"] is not None and criterion_result["mutation"]["kill_rate"] >= .8):
+                criterion_result["grade"] = "Verified-High"
+            else:
+                criterion_result["grade"] = "Verified-Medium"
         preserved_root = root / "head-preserved"
         shutil.copytree(after, preserved_root, ignore=shutil.ignore_patterns(".projectmind-junit*.xml", "__pycache__", ".pytest_cache"))
         base_tests = before / "tests"
