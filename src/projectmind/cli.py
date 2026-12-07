@@ -49,6 +49,7 @@ def _parser() -> argparse.ArgumentParser:
     verify.add_argument("--no-run-app", action="store_true")
     verify.add_argument("--timeout", type=int, default=120)
     verify.add_argument("--tests", nargs="*", default=None)
+    verify.add_argument("--reruns", type=int, default=1)
     verify.add_argument("--max-mutants", type=int, default=30)
     verify.add_argument("--no-mutation", action="store_true")
     demo = subs.add_parser("demo", help="run a deterministic offline example")
@@ -217,11 +218,12 @@ def main(argv: list[str] | None = None) -> int:
             report = report_for(diff_proc.stdout)
             report["base"] = args.base
             report["head"] = args.head
-            test_evidence = compare_tests(root, args.base, args.head, args.timeout, max_mutants=max(0, args.max_mutants), mutation=not args.no_mutation, test_paths=args.tests, contract=contract_info)
+            test_evidence = compare_tests(root, args.base, args.head, args.timeout, max_mutants=max(0, args.max_mutants), mutation=not args.no_mutation, test_paths=args.tests, contract=contract_info, reruns=max(0, args.reruns))
             report["tests"] = test_evidence
             report["coverage"] = test_evidence["coverage"]
             report["mutation"] = test_evidence["mutation"]
             report["preserved_behavior"] = test_evidence["preserved_behavior"]
+            report["criteria"] = test_evidence["criteria"]
             report["integrity"] = test_evidence["integrity"]
             report["accountability"] = test_evidence["integrity"]["accountability"]
             report["flags"] = list(test_evidence["integrity"]["flags"])
@@ -238,7 +240,7 @@ def main(argv: list[str] | None = None) -> int:
             kill_rate = test_evidence["mutation"]["kill_rate"]
             if test_evidence["regressions"] or test_evidence["head"]["status"] == "failed":
                 trust = "Broken"
-            elif test_evidence["head"]["status"] != "passed" or ratio is None or ratio < .5 or not has_any_discriminating:
+            elif test_evidence["head"]["status"] != "passed" or test_evidence["flaky_tests"] or ratio is None or ratio < .5 or not has_any_discriminating:
                 trust = "Unverified"
             elif ratio >= .8 and kill_rate is not None and kill_rate >= .8 and has_discriminating:
                 trust = "High"
@@ -252,10 +254,11 @@ def main(argv: list[str] | None = None) -> int:
             if contract_info:
                 report["contract"] = {"id": contract_info.get("id"), "completeness": completeness(contract_info)}
             is_complete = bool(contract_info and completeness(contract_info)["valid"])
+            criteria_proven = bool(test_evidence["criteria"]) and all(item["status"] == "proven" for item in test_evidence["criteria"].values())
             if any(flag.get("kind") == "test_weakened" for flag in report["flags"]) and trust not in {"Broken", "Unverified"}:
                 trust = "Low"
                 report["trust_grade"] = trust
-            report["gate"]["verdict"], report["gate"]["reasons"] = gate(trust, report["flags"], is_complete, tampered=False)
+            report["gate"]["verdict"], report["gate"]["reasons"] = gate(trust, report["flags"], is_complete, tampered=False, criteria_proven=criteria_proven)
             report["explanations"] = {key: explain(key) for key in CATALOG}
             for flag in report["flags"]:
                 if flag.get("kind") in CATALOG:

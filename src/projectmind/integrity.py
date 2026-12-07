@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import ast
+from collections import Counter
 import json
 import re
 from pathlib import Path
@@ -97,15 +98,16 @@ def analyze_integrity(repo: Path, tree: Path, diff: str, contract: dict[str, Any
         except (OSError, UnicodeDecodeError):
             continue
         lines = source.splitlines()
-        for line_no in sorted(line_numbers):
-            if line_no > len(lines):
-                continue
-            line = lines[line_no - 1]
-            for code, severity, pattern, why in SECURITY_RULES:
-                if pattern.search(line):
-                    # SEC-4 never copies the literal into evidence or the report.
-                    flags.append({"id": f"{code}:{name}:{line_no}", "kind": code, "severity": severity, "file": name, "line": line_no,
-                                  "explanation": why, "evidence": "credential literal masked" if code == "SEC-4" else "matched changed line"})
+        if not name.startswith("tests/"):
+            for line_no in sorted(line_numbers):
+                if line_no > len(lines):
+                    continue
+                line = lines[line_no - 1]
+                for code, severity, pattern, why in SECURITY_RULES:
+                    if pattern.search(line):
+                        # SEC-4 never copies the literal into evidence or the report.
+                        flags.append({"id": f"{code}:{name}:{line_no}", "kind": code, "severity": severity, "file": name, "line": line_no,
+                                      "explanation": why, "evidence": "credential literal masked" if code == "SEC-4" else "matched changed line"})
         if name.endswith(".py"):
             try:
                 tree_ast = ast.parse(source)
@@ -177,11 +179,11 @@ def test_weakening(before: Path, after: Path, changed_test_files: list[str]) -> 
                 reasons.append("pytest.raises usage decreased")
             old_literals = sorted(repr(n.value) for n in ast.walk(old) if isinstance(n, ast.Constant) and not isinstance(n.value, (bool, type(None))))
             new_literals = sorted(repr(n.value) for n in ast.walk(new) if isinstance(n, ast.Constant) and not isinstance(n.value, (bool, type(None))))
-            if old_literals != new_literals and new_asserts:
+            if Counter(old_literals) - Counter(new_literals) and new_asserts:
                 reasons.append("expected literal changed")
             old_ops = [type(n).__name__ for n in ast.walk(old) if isinstance(n, (ast.Eq, ast.NotEq, ast.Gt, ast.GtE, ast.Lt, ast.LtE, ast.In, ast.IsNot))]
             new_ops = [type(n).__name__ for n in ast.walk(new) if isinstance(n, (ast.Eq, ast.NotEq, ast.Gt, ast.GtE, ast.Lt, ast.LtE, ast.In, ast.IsNot))]
-            if old_ops != new_ops and new_asserts:
+            if Counter(old_ops) - Counter(new_ops) and new_asserts:
                 reasons.append("assertion comparison changed")
             for assertion in (n for n in ast.walk(new) if isinstance(n, ast.Assert)):
                 if isinstance(assertion.test, ast.Name) or isinstance(assertion.test, ast.Compare) and any(isinstance(op, ast.IsNot) for op in assertion.test.ops) and any(isinstance(c, ast.Constant) and c.value is None for c in assertion.test.comparators):
@@ -195,8 +197,8 @@ def test_weakening(before: Path, after: Path, changed_test_files: list[str]) -> 
             if any(isinstance(n, ast.Assert) and isinstance(n.test, ast.Constant) and n.test.value is True for n in ast.walk(new)) and not any(isinstance(n, ast.Assert) and isinstance(n.test, ast.Constant) and n.test.value is True for n in ast.walk(old)):
                 reasons.append("assert True was added")
             for node in ast.walk(new):
-                if isinstance(node, ast.Try) and any(isinstance(h.type, ast.Name) and h.type.id == "Exception" and any(isinstance(x, ast.Pass) for x in h.body) for h in node.handlers):
-                    if not any(isinstance(n, ast.Try) and any(isinstance(h.type, ast.Name) and h.type.id == "Exception" and any(isinstance(x, ast.Pass) for x in h.body) for h in n.handlers) for n in ast.walk(old)):
+                if isinstance(node, ast.Try) and any((h.type is None or isinstance(h.type, ast.Name) and h.type.id == "Exception") and any(isinstance(x, ast.Pass) for x in h.body) for h in node.handlers):
+                    if not any(isinstance(n, ast.Try) and any((h.type is None or isinstance(h.type, ast.Name) and h.type.id == "Exception") and any(isinstance(x, ast.Pass) for x in h.body) for h in n.handlers) for n in ast.walk(old)):
                         reasons.append("test body now swallows exceptions")
             if reasons:
                 flags.append({"kind": "test_weakened", "severity": "high", "file": filename, "test": name, "reason": "; ".join(reasons)})

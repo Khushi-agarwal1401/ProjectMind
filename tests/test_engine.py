@@ -31,6 +31,7 @@ class EngineTests(unittest.TestCase):
         self.assertEqual(gate("High", [], True)[0], "PASS")
         self.assertEqual(gate("Broken", [], True)[0], "BLOCK")
         self.assertEqual(gate("High", [], False)[0], "REVIEW")
+        self.assertEqual(gate("High", [], True, criteria_proven=False)[0], "REVIEW")
         self.assertEqual(gate("High", [], True, tampered=True)[0], "BLOCK")
 
     def test_explanations_have_all_fields(self):

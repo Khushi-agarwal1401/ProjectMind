@@ -11,7 +11,11 @@ class DemoTests(unittest.TestCase):
     def _run(self, name):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
-        return _demo(name, Path(temp.name) / name)
+        destination = Path(temp.name) / name
+        report = _demo(name, destination)
+        self.assertTrue((destination / "report.json").is_file())
+        self.assertTrue((destination / "report.html").is_file())
+        return report
 
     def test_weak_demo_shows_unproven_criteria_and_never_passes(self):
         report = self._run("weak")

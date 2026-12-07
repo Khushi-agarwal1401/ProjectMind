@@ -99,7 +99,7 @@ def _pytest(snapshot: Path, timeout: int, trace: bool = True, target: str | None
             "summary": summaries[-1] if summaries else ("no tests ran" if status == "no_tests" else "pytest completed without a parseable summary")}
 
 
-def compare_tests(repo: Path, base: str, head: str, timeout: int = 120, max_mutants: int = 30, mutation: bool = True, test_paths: list[str] | None = None, contract: dict[str, Any] | None = None) -> dict[str, Any]:
+def compare_tests(repo: Path, base: str, head: str, timeout: int = 120, max_mutants: int = 30, mutation: bool = True, test_paths: list[str] | None = None, contract: dict[str, Any] | None = None, reruns: int = 1) -> dict[str, Any]:
     """Run base and head test trees in temporary, read-only-to-audit-repo copies."""
     with tempfile.TemporaryDirectory(prefix="projectmind-") as temp:
         root = Path(temp)
@@ -130,6 +130,7 @@ def compare_tests(repo: Path, base: str, head: str, timeout: int = 120, max_muta
         selected_before: dict[str, str] = {}
         selected_after: dict[str, str] = {}
         selected_coverage: dict[str, set[int]] = {}
+        flaky: set[str] = set()
         for filename in selected:
             old_run = _pytest(selected_base, timeout, trace=False, target=filename)
             new_run = _pytest(after, timeout, trace=True, target=filename)
@@ -137,6 +138,10 @@ def compare_tests(repo: Path, base: str, head: str, timeout: int = 120, max_muta
             selected_after.update(new_run.get("cases", {}))
             for path, lines in new_run.get("coverage", {}).items():
                 selected_coverage.setdefault(path, set()).update(lines)
+            repeated = [_pytest(after, timeout, trace=False, target=filename) for _ in range(max(0, reruns))]
+            for name, first in new_run.get("cases", {}).items():
+                if any(result.get("cases", {}).get(name, "absent") != first for result in repeated):
+                    flaky.add(name)
             if old_run["status"] == "failed" and not old_run.get("cases"):
                 selected_before[f"::{Path(filename).with_suffix('').as_posix().replace('/', '.')}"] = "collection_error"
         real_after = Path(os.path.realpath(after))
@@ -152,19 +157,37 @@ def compare_tests(repo: Path, base: str, head: str, timeout: int = 120, max_muta
         classifications = {}
         for name in sorted(set(selected_before) | set(selected_after)):
             old, new = selected_before.get(name, "absent"), selected_after.get(name, "absent")
-            if old == "passed" and new == "passed":
+            if name in flaky:
+                label = "flaky"
+            elif old == "passed" and new == "passed":
                 label = "non_discriminating"
             elif old in {"failed", "collection_error"} and new == "passed":
-                label = "weak_discriminating" if old == "collection_error" else "discriminating"
+                label = "weak_discriminating" if old == "collection_error" or reruns == 0 else "discriminating"
             elif old == "absent" and new == "passed":
                 label = "weak_discriminating"
             elif new in {"failed", "collection_error"}:
-                label = "failing_after"
+                label = "failing_after" if reruns > 0 else "unclassified"
             else:
                 label = "unclassified"
             classifications[name] = {"before": old, "after": new, "classification": label}
+            if name in flaky:
+                classifications[name]["rerun_status"] = "inconsistent"
         before_cases, after_cases = base_run.get("cases", {}), head_run.get("cases", {})
         regressions = sorted(name for name, old in before_cases.items() if old == "passed" and after_cases.get(name) != "passed")
+        criteria_results = {}
+        if contract:
+            tags_by_module = {}
+            for filename in selected:
+                try:
+                    tags_by_module[".".join(Path(filename).with_suffix("").parts)] = set(re.findall(r"covers\s*:\s*([A-Za-z0-9_-]+)", (after / filename).read_text(encoding="utf-8")))
+                except (OSError, UnicodeDecodeError):
+                    pass
+            for criterion in contract.get("criteria", []):
+                ident = str(criterion.get("id", ""))
+                statuses = [value["classification"] for name, value in classifications.items()
+                            if ident in tags_by_module.get(name.split("::", 1)[0], set())]
+                status = "broken" if "failing_after" in statuses else "proven" if "discriminating" in statuses else "weakly_proven" if statuses else "unproven"
+                criteria_results[ident] = {"status": status, "covering_tests": [name for name in classifications if ident in tags_by_module.get(name.split("::", 1)[0], set())]}
         candidates = []
         if mutation and selected and head_run.get("status") == "passed":
             for name, lines in changed.items():
@@ -219,4 +242,4 @@ def compare_tests(repo: Path, base: str, head: str, timeout: int = 120, max_muta
         integrity["flags"].extend(weakening)
         return {"base": base_run, "head": head_run, "preserved_behavior": {"status": preserved_run["status"], "failures": behavior_changed},
                 "selected_test_files": selected, "tests": classifications, "regressions": regressions, "coverage": coverage,
-                "mutation": mutation_result, "integrity": integrity}
+                "mutation": mutation_result, "integrity": integrity, "criteria": criteria_results, "flaky_tests": sorted(flaky)}
