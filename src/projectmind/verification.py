@@ -4,14 +4,19 @@ from __future__ import annotations
 import os
 import json
 import re
+import signal
+import socket
 import shutil
 import subprocess
 import sys
 import tarfile
 import tempfile
+import time
 import xml.etree.ElementTree as ET
 from pathlib import Path, PurePosixPath
 from typing import Any
+from urllib.parse import urljoin, urlparse
+from urllib.request import urlopen
 
 from .engine import ProjectMindError, changed_lines, mutation_candidates, run
 from .integrity import analyze_integrity, test_weakening
@@ -43,6 +48,82 @@ def _snapshot(repo: Path, ref: str, target: Path) -> None:
                     destination.chmod(destination.stat().st_mode | 0o111)
 
 
+def _reserve_port() -> int:
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        return int(sock.getsockname()[1])
+
+
+def _start_app(snapshot: Path, app: dict[str, Any], timeout: int) -> tuple[subprocess.Popen | None, str | None, str | None]:
+    base_url = app.get("base_url")
+    command = app.get("start")
+    ready_path = app.get("ready_path")
+    if not isinstance(base_url, str) or not isinstance(command, list) or not command or not all(isinstance(x, str) for x in command):
+        return None, None, "app.start must be an argv list and app.base_url a URL"
+    if not isinstance(ready_path, str) or not ready_path:
+        return None, None, "app.ready_path is required to confirm startup"
+    parsed = urlparse(base_url.replace("{port}", "8000"))
+    if parsed.scheme not in {"http", "https"} or parsed.hostname not in {"localhost", "127.0.0.1", "::1"}:
+        return None, None, "app.base_url must use localhost for isolated verification"
+    dynamic = "{port}" in base_url or any("{port}" in arg for arg in command)
+    try:
+        port = _reserve_port() if dynamic else parsed.port
+    except OSError as exc:
+        return None, None, f"app cannot start: local port allocation failed ({type(exc).__name__})"
+    if port is None:
+        return None, None, "app.base_url needs an explicit port or a {port} placeholder"
+    url = base_url.replace("{port}", str(port))
+    argv = [arg.replace("{port}", str(port)) for arg in command]
+    allowed = app.get("env", [])
+    if not isinstance(allowed, list) or not all(isinstance(name, str) and name.isidentifier() for name in allowed):
+        return None, None, "app.env must contain environment variable names"
+    env = {"PATH": os.environ.get("PATH", ""), "PYTHONDONTWRITEBYTECODE": "1", "PYTHONIOENCODING": "utf-8", "PORT": str(port)}
+    env.update({name: os.environ[name] for name in allowed if name in os.environ})
+    try:
+        process = subprocess.Popen(argv, cwd=snapshot, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                   stderr=subprocess.DEVNULL, start_new_session=(os.name == "posix"))
+    except OSError as exc:
+        return None, None, f"app failed to start: {type(exc).__name__}"
+    ready_url = urljoin(url.rstrip("/") + "/", ready_path.lstrip("/"))
+    deadline = time.monotonic() + max(1, min(timeout, 60))
+    while time.monotonic() < deadline:
+        if process.poll() is not None:
+            _stop_app(process)
+            return None, None, f"app exited before readiness with code {process.returncode}"
+        try:
+            with urlopen(ready_url, timeout=0.5) as response:
+                if 200 <= response.status < 300:
+                    return process, url, None
+        except Exception:
+            pass
+        time.sleep(0.1)
+    _stop_app(process)
+    return None, None, f"app did not become ready within {min(timeout, 60)} seconds"
+
+
+def _stop_app(process: subprocess.Popen) -> None:
+    if process.poll() is not None:
+        return
+    try:
+        if os.name == "posix":
+            os.killpg(process.pid, signal.SIGTERM)
+        else:
+            process.terminate()
+        process.wait(timeout=3)
+    except (OSError, subprocess.TimeoutExpired):
+        try:
+            if os.name == "posix":
+                os.killpg(process.pid, signal.SIGKILL)
+            else:
+                process.kill()
+        except OSError:
+            pass
+        try:
+            process.wait(timeout=2)
+        except subprocess.TimeoutExpired:
+            pass
+
+
 def compare_behavior_checks(repo: Path, base: str, head: str, contract: dict[str, Any], check_dir: Path,
                             lock_path: Path, timeout: int = 30, reruns: int = 1) -> dict[str, Any]:
     """Execute locked CLI behavior checks in isolated snapshots; app-bound DSL stays explicitly skipped."""
@@ -68,8 +149,20 @@ def compare_behavior_checks(repo: Path, base: str, head: str, contract: dict[str
                 criteria[ident] = {"before": "not_run", "after": "not_run", "classification": "unproven", "reason": "; ".join(steps["errors"])}
                 continue
             commands = [step["command"] for step in steps["steps"]]
-            if "request" in commands or set(commands) & {"goto", "click", "fill", "press", "select", "expect_text", "expect_visible", "expect_hidden", "expect_url", "expect_count", "reload", "back"}:
-                criteria[ident] = {"before": "not_run", "after": "not_run", "classification": "unverified", "reason": "app lifecycle or browser execution is not implemented"}
+            browser_steps = bool(set(commands) & {"goto", "click", "fill", "press", "select", "expect_text", "expect_visible", "expect_hidden", "expect_url", "expect_count", "reload", "back"})
+            needs_app = "request" in commands or browser_steps
+            if browser_steps:
+                try:
+                    import importlib.util
+                    browser_available = bool(importlib.util.find_spec("playwright"))
+                except (ImportError, ValueError):
+                    browser_available = False
+                if not browser_available:
+                    criteria[ident] = {"before": "not_run", "after": "skipped", "classification": "unverified", "reason": "skipped: browser not available (Playwright is not installed)"}
+                    continue
+            app = contract.get("app") or {}
+            if needs_app and (not app.get("start") or not app.get("base_url") or not app.get("ready_path")):
+                criteria[ident] = {"before": "not_run", "after": "not_run", "classification": "unverified", "reason": "app.start, app.base_url and app.ready_path are required for base/head behavior checks"}
                 continue
             safe_ident = re.sub(r"[^A-Za-z0-9_-]", "_", ident)
             check_file = check_files.get(safe_ident)
@@ -81,28 +174,45 @@ def compare_behavior_checks(repo: Path, base: str, head: str, contract: dict[str
                 target = snapshot / "projectmind_behavior_check.py"
                 target.write_bytes(check_file.read_bytes())
                 destinations.append((snapshot, target))
-            def invoke(snapshot: Path, target: Path) -> dict[str, str]:
+            def invoke(snapshot: Path, target: Path, launch_app: bool) -> dict[str, str]:
+                process, resolved_url, start_error = (None, app.get("base_url"), None)
+                if launch_app:
+                    process, resolved_url, start_error = _start_app(snapshot, app, timeout)
+                    if start_error:
+                        return {"status": "cannot_run", "stdout": "", "stderr": start_error}
                 env = {"PATH": os.environ.get("PATH", ""), "PYTHONDONTWRITEBYTECODE": "1", "PYTHONIOENCODING": "utf-8",
                        "PYTHONPATH": package_root + os.pathsep + str(snapshot)}
+                if isinstance(resolved_url, str):
+                    env["PROJECTMIND_BASE_URL"] = resolved_url
+                for name in app.get("env", []) if isinstance(app.get("env", []), list) else []:
+                    if isinstance(name, str) and name.isidentifier() and name in os.environ:
+                        env[name] = os.environ[name]
                 try:
                     proc = subprocess.run([sys.executable, str(target)], cwd=snapshot, env=env, capture_output=True, text=True,
                                            timeout=timeout, check=False)
                 except subprocess.TimeoutExpired:
                     return {"status": "timed_out", "stdout": "", "stderr": "behavior check timed out"}
+                finally:
+                    if process is not None:
+                        _stop_app(process)
                 if "skipped: browser not available" in proc.stderr:
                     status = "skipped"
                 else:
                     status = "passed" if proc.returncode == 0 else "failed"
                 from .diagnostics import _scrub
                 return {"status": status, "stdout": _scrub(proc.stdout[-4000:]), "stderr": _scrub(proc.stderr[-4000:])}
-            old_result = invoke(*destinations[0])
+            old_result = invoke(*destinations[0], needs_app)
             old_status = old_result["status"]
-            head_runs = [invoke(*destinations[1]) for _ in range(max(1, min(3, reruns + 1)))]
+            head_runs = [invoke(*destinations[1], needs_app) for _ in range(max(1, min(3, reruns + 1)))]
             head_statuses = [result["status"] for result in head_runs]
             if "skipped" in head_statuses:
                 classification = "unverified"
                 new_status = "skipped"
                 reason = "skipped: browser not available"
+            elif "cannot_run" in head_statuses:
+                classification = "unverified"
+                new_status = "cannot_run"
+                reason = next((result["stderr"] for result in head_runs if result["status"] == "cannot_run"), "app cannot run")
             elif len(set(head_statuses)) > 1:
                 classification = "flaky"
                 new_status = head_statuses[0]

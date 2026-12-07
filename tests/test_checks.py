@@ -1,5 +1,6 @@
 import tempfile
 import subprocess
+import socket
 import unittest
 from pathlib import Path
 
@@ -51,6 +52,43 @@ class BehaviorCheckTests(unittest.TestCase):
             self.assertEqual(evidence["criteria"]["AC-1"]["before"], "failed")
             self.assertEqual(evidence["criteria"]["AC-1"]["after"], "passed", evidence["criteria"]["AC-1"])
             self.assertEqual(evidence["criteria"]["AC-1"]["classification"], "discriminating")
+
+    @unittest.skipUnless(__import__("shutil").which("git"), "API behavior checks need git")
+    def test_local_app_starts_on_base_and_head_and_api_behavior_distinguishes(self):
+        try:
+            with socket.socket() as sock:
+                sock.bind(("127.0.0.1", 0))
+        except OSError as exc:
+            self.skipTest(f"local server sockets unavailable: {type(exc).__name__}")
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            (repo / "marker.txt").write_text("old\n", encoding="utf-8")
+            (repo / "server.py").write_text("""from http.server import BaseHTTPRequestHandler, HTTPServer
+import json, sys
+class Handler(BaseHTTPRequestHandler):
+ def do_GET(self):
+  if self.path == '/ready': self.send_response(200); self.end_headers(); return
+  self.send_response(200); self.send_header('Content-Type','application/json'); self.end_headers()
+  self.wfile.write(json.dumps({'value': open('marker.txt').read().strip()}).encode())
+HTTPServer(('127.0.0.1', int(sys.argv[1])), Handler).serve_forever()
+""", encoding="utf-8")
+            for command in (["git", "init", "-q"], ["git", "config", "user.email", "checks@example.invalid"],
+                            ["git", "config", "user.name", "ProjectMind Checks"], ["git", "add", "."], ["git", "commit", "-qm", "base"]):
+                subprocess.run(command, cwd=repo, check=True, capture_output=True)
+            base = subprocess.run(["git", "rev-parse", "HEAD"], cwd=repo, check=True, capture_output=True, text=True).stdout.strip()
+            (repo / "marker.txt").write_text("new\n", encoding="utf-8")
+            subprocess.run(["git", "add", "."], cwd=repo, check=True, capture_output=True)
+            subprocess.run(["git", "commit", "-qm", "head"], cwd=repo, check=True, capture_output=True)
+            head = subprocess.run(["git", "rev-parse", "HEAD"], cwd=repo, check=True, capture_output=True, text=True).stdout.strip()
+            contract = {"id": "API-1", "app": {"start": ["python3", "server.py", "{port}"], "base_url": "http://127.0.0.1:{port}", "ready_path": "/ready", "env": []},
+                        "criteria": [{"id": "AC-1", "steps": ["request GET /value", "expect_status 200", "expect_json value new"]}]}
+            check_dir = repo / ".projectmind" / "checks" / "API-1"
+            generate_checks(contract, check_dir)
+            lock_checks(contract, check_dir, check_dir / "checks.lock.json", contract_digest(contract))
+            evidence = compare_behavior_checks(repo, base, head, contract, check_dir, check_dir / "checks.lock.json", timeout=8, reruns=1)
+            self.assertEqual(evidence["criteria"]["AC-1"]["classification"], "discriminating", evidence)
+            self.assertEqual(evidence["criteria"]["AC-1"]["before"], "failed")
+            self.assertEqual(evidence["criteria"]["AC-1"]["after"], "passed")
 
 
 if __name__ == "__main__":

@@ -17,6 +17,7 @@ def _allowed_environment(names: list[str]) -> dict[str, str]:
 
 def execute_steps(steps: list[dict], base_url: str = "", allowed_env: list[str] | None = None) -> None:
     """Run supported API and CLI steps. Browser actions are skipped without Playwright."""
+    base_url = os.environ.get("PROJECTMIND_BASE_URL", base_url)
     env = {"PATH": os.environ.get("PATH", ""), **_allowed_environment(allowed_env or [])}
     last = None
     for step in steps:
@@ -33,9 +34,16 @@ def execute_steps(steps: list[dict], base_url: str = "", allowed_env: list[str] 
         elif command == "request":
             method, path, *body = args
             url = path if path.startswith(("http://", "https://")) else base_url.rstrip("/") + "/" + path.lstrip("/")
-            data = " ".join(body).encode() if body else None
+            headers = {}
+            if body and body[0].lower() == "json":
+                payload = " ".join(body[1:])
+                json.loads(payload)
+                data = payload.encode()
+                headers["Content-Type"] = "application/json"
+            else:
+                data = " ".join(body).encode() if body else None
             try:
-                with urlopen(Request(url, data=data, method=method.upper()), timeout=30) as response:
+                with urlopen(Request(url, data=data, method=method.upper(), headers=headers), timeout=30) as response:
                     last = {"status": response.status, "headers": dict(response.headers.items()), "body": response.read().decode("utf-8", "replace")}
             except Exception as exc:
                 if getattr(exc, "code", None) is None:
