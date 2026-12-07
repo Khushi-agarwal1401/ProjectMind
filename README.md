@@ -45,7 +45,7 @@ steps = ["run python -c 'print(7)'", "expect_stdout_contains 7"]
 
 ## Free-only policy
 
-Verdicts make no LLM calls. There is no paid API integration. Optional LLM providers are not implemented; deterministic offline behavior is the default. Public GitHub issue import is an explicit network action.
+No telemetry or network activity occurs by default. Verdicts make no LLM calls. There is no paid API integration. A free-only provider guard is implemented, but LLM adapters are not; deterministic offline behavior is the default. Public GitHub issue import is an explicit network action.
 
 ## Limits
 

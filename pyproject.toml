@@ -9,6 +9,7 @@ version = "0.1.0"
 description = "Deterministic evidence for software changes"
 requires-python = ">=3.11"
 license = {file = "LICENSE"}
+# MIT was chosen to allow broad reuse and redistribution with minimal friction.
 
 [project.optional-dependencies]
 # FastAPI provides the local OpenAPI REST layer; Uvicorn serves it on loopback.
