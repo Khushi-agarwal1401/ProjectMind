@@ -1,0 +1,32 @@
+import shutil
+import tempfile
+import unittest
+from pathlib import Path
+
+from projectmind.cli import _demo
+
+
+@unittest.skipUnless(shutil.which("git") and shutil.which("pytest"), "demo integration needs local git and pytest")
+class DemoTests(unittest.TestCase):
+    def _run(self, name):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        return _demo(name, Path(temp.name) / name)
+
+    def test_weak_demo_shows_unproven_criteria_and_never_passes(self):
+        report = self._run("weak")
+        self.assertEqual(report["criteria"]["AC-1"]["status"], "weakly_proven")
+        self.assertEqual(report["criteria"]["AC-2"]["status"], "unproven")
+        self.assertEqual(report["gate"]["verdict"], "REVIEW")
+        self.assertNotEqual(report["trust_grade"], "High")
+
+    def test_strong_demo_passes_from_measured_evidence(self):
+        report = self._run("strong")
+        self.assertEqual(report["criteria"]["AC-1"]["status"], "proven")
+        self.assertEqual(report["criteria"]["AC-2"]["status"], "proven")
+        self.assertEqual(report["trust_grade"], "High")
+        self.assertEqual(report["gate"]["verdict"], "PASS")
+
+
+if __name__ == "__main__":
+    unittest.main()

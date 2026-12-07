@@ -52,23 +52,24 @@ def _copy_changed_tests(repo: Path, head_tree: Path, base_tree: Path, base: str,
             shutil.copy2(source, target)
 
 
-def _pytest(snapshot: Path, timeout: int, trace: bool = True) -> dict[str, Any]:
+def _pytest(snapshot: Path, timeout: int, trace: bool = True, target: str | None = None) -> dict[str, Any]:
     if not (snapshot / "tests").exists():
         return {"status": "skipped", "reason": "repository has no tests directory", "cases": {}}
-    junit = snapshot / ".projectmind-junit.xml"
-    trace_dir = snapshot.parent / f".trace-{snapshot.name}"
+    junit = snapshot / (".projectmind-junit.xml" if target is None else ".projectmind-junit-" + Path(target).stem + ".xml")
+    trace_dir = snapshot.parent / f".trace-{snapshot.name}-{Path(target).stem if target else 'all'}"
     coverage_path = trace_dir / "coverage.json"
     if trace:
         trace_dir.mkdir(parents=True, exist_ok=True)
-        sitecustomize = '''import atexit, json, os, sys\nroot=os.path.realpath(os.environ.get("PROJECTMIND_TRACE_ROOT", ""))\noutput=os.environ.get("PROJECTMIND_TRACE_FILE")\nhits={}\ndef trace(frame,event,arg):\n    path=frame.f_code.co_filename\n    if path == root or path.startswith(root + os.sep):\n        if event == "line": hits.setdefault(os.path.realpath(path), set()).add(frame.f_lineno)\n        return trace\n    return None\ndef save():\n    if output:\n        with open(output,"w",encoding="utf-8") as f: json.dump({k:sorted(v) for k,v in hits.items()},f)\nsys.settrace(trace)\natexit.register(save)\n'''
-        (trace_dir / "sitecustomize.py").write_text(sitecustomize, encoding="utf-8")
+        plugin = '''import json, os, sys, pytest\nroot=os.path.realpath(os.environ["PROJECTMIND_TRACE_ROOT"])\noutput=os.environ["PROJECTMIND_TRACE_FILE"]\nhits={}\ndef trace(frame,event,arg):\n    path=os.path.realpath(frame.f_code.co_filename)\n    if path == root or path.startswith(root + os.sep):\n        if event == "line": hits.setdefault(path, set()).add(frame.f_lineno)\n        return trace\n    return None\ndef tracing_hook():\n    previous=sys.gettrace()\n    sys.settrace(trace)\n    try: yield\n    finally: sys.settrace(previous)\npytest_collection=pytest.hookimpl(hookwrapper=True,tryfirst=True)(tracing_hook)\npytest_runtest_setup=pytest.hookimpl(hookwrapper=True,tryfirst=True)(tracing_hook)\npytest_runtest_call=pytest.hookimpl(hookwrapper=True,tryfirst=True)(tracing_hook)\npytest_runtest_teardown=pytest.hookimpl(hookwrapper=True,tryfirst=True)(tracing_hook)\ndef pytest_sessionfinish(session,exitstatus):\n    with open(output,"w",encoding="utf-8") as f: json.dump({k:sorted(v) for k,v in hits.items()},f)\n'''
+        (trace_dir / "pm_trace_plugin.py").write_text(plugin, encoding="utf-8")
     path_prefix = (str(trace_dir) + os.pathsep) if trace else ""
     env = {"PATH": os.environ.get("PATH", ""), "PYTHONDONTWRITEBYTECODE": "1", "PYTHONIOENCODING": "utf-8",
            "PYTHONPATH": path_prefix + str(snapshot / "src") + os.pathsep + str(snapshot)}
     if trace:
-        env.update({"PROJECTMIND_TRACE_ROOT": str(snapshot), "PROJECTMIND_TRACE_FILE": str(coverage_path)})
+        env.update({"PROJECTMIND_TRACE_ROOT": str(snapshot), "PROJECTMIND_TRACE_FILE": str(coverage_path), "PYTEST_PLUGINS": "pm_trace_plugin"})
     executable = shutil.which("pytest")
-    command = ([executable, "-q", f"--junitxml={junit}", "tests"] if executable else [sys.executable, "-m", "pytest", "-q", f"--junitxml={junit}", "tests"])
+    test_target = target or "tests"
+    command = ([executable, "-q", f"--junitxml={junit}", test_target] if executable else [sys.executable, "-m", "pytest", "-q", f"--junitxml={junit}", test_target])
     try:
         proc = subprocess.run(command, cwd=snapshot, env=env, text=True, capture_output=True, timeout=timeout, check=False)
     except subprocess.TimeoutExpired:
@@ -94,7 +95,7 @@ def _pytest(snapshot: Path, timeout: int, trace: bool = True) -> dict[str, Any]:
     return {"status": status, "exit_code": proc.returncode, "cases": cases, "coverage": coverage, "output": (proc.stdout + proc.stderr)[-8000:]}
 
 
-def compare_tests(repo: Path, base: str, head: str, timeout: int = 120, max_mutants: int = 30, mutation: bool = True) -> dict[str, Any]:
+def compare_tests(repo: Path, base: str, head: str, timeout: int = 120, max_mutants: int = 30, mutation: bool = True, test_paths: list[str] | None = None) -> dict[str, Any]:
     """Run base and head test trees in temporary, read-only-to-audit-repo copies."""
     with tempfile.TemporaryDirectory(prefix="projectmind-") as temp:
         root = Path(temp)
@@ -104,37 +105,60 @@ def compare_tests(repo: Path, base: str, head: str, timeout: int = 120, max_muta
         _snapshot(repo, base, before)
         _snapshot(repo, head, after)
         _copy_changed_tests(repo, after, before, base, head)
-        base_run = _pytest(before, timeout)
-        head_run = _pytest(after, timeout)
+        base_run = _pytest(before, timeout, trace=False)
+        head_run = _pytest(after, timeout, trace=False)
         diff = run(["git", "diff", "--no-ext-diff", "--unified=0", f"{base}...{head}"], repo)
         changed = changed_lines(diff.stdout) if diff.returncode == 0 else {}
+        selected = [name for name in changed if name.startswith("tests/") and name.endswith(".py")]
+        for item in test_paths or []:
+            candidate = Path(item)
+            if candidate.is_absolute() or ".." in candidate.parts or not (after / candidate).is_file():
+                raise ProjectMindError(f"Invalid selected test path {item!r}: use a file inside the head snapshot.")
+            if item not in selected:
+                selected.append(item)
+        selected.sort()
         all_changed = {(str(repo / name), line) for name, lines in changed.items() for line in lines}
         hits = set()
-        for path, lines in head_run.get("coverage", {}).items():
+        selected_before: dict[str, str] = {}
+        selected_after: dict[str, str] = {}
+        selected_coverage: dict[str, set[int]] = {}
+        for filename in selected:
+            old_run = _pytest(before, timeout, trace=False, target=filename)
+            new_run = _pytest(after, timeout, trace=True, target=filename)
+            selected_before.update(old_run.get("cases", {}))
+            selected_after.update(new_run.get("cases", {}))
+            for path, lines in new_run.get("coverage", {}).items():
+                selected_coverage.setdefault(path, set()).update(lines)
+            if old_run["status"] == "failed" and not old_run.get("cases"):
+                selected_before[f"::{Path(filename).with_suffix('').as_posix().replace('/', '.')}"] = "collection_error"
+        real_after = Path(os.path.realpath(after))
+        for path, lines in selected_coverage.items():
             try:
-                relative = Path(path).relative_to(after)
+                relative = Path(os.path.realpath(path)).relative_to(real_after)
             except ValueError:
                 continue
             hits.update((str(repo / relative), line) for line in lines)
         covered = all_changed & hits
-        coverage = {"changed": len(all_changed), "covered": len(covered), "ratio": (len(covered) / len(all_changed) if all_changed else None),
+        coverage = {"changed": len(all_changed), "covered": len(covered), "ratio": (len(covered) / len(all_changed) if all_changed and selected else None),
                     "uncovered": [{"file": str(Path(name)), "line": line} for name, lines in changed.items() for line in sorted(lines) if (str(repo / name), line) not in hits]}
-        before_cases, after_cases = base_run.get("cases", {}), head_run.get("cases", {})
         classifications = {}
-        for name in sorted(set(before_cases) | set(after_cases)):
-            old, new = before_cases.get(name, "absent"), after_cases.get(name, "absent")
+        for name in sorted(set(selected_before) | set(selected_after)):
+            old, new = selected_before.get(name, "absent"), selected_after.get(name, "absent")
             if old == "passed" and new == "passed":
                 label = "non_discriminating"
-            elif old in {"failed", "absent"} and new == "passed":
-                label = "discriminating" if old == "failed" else "weak_discriminating"
-            elif new == "failed":
+            elif old in {"failed", "collection_error"} and new == "passed":
+                label = "weak_discriminating" if old == "collection_error" else "discriminating"
+            elif old == "absent" and new == "passed":
+                label = "weak_discriminating"
+            elif new in {"failed", "collection_error"}:
                 label = "failing_after"
             else:
                 label = "unclassified"
             classifications[name] = {"before": old, "after": new, "classification": label}
-        regressions = sorted(name for name, values in classifications.items() if values["before"] == "passed" and values["after"] != "passed")
+        before_cases, after_cases = base_run.get("cases", {}), head_run.get("cases", {})
+        regressions = sorted(name for name, old in before_cases.items() if old == "passed" and after_cases.get(name) != "passed")
         candidates = []
-        if mutation and head_run.get("status") == "passed":
+        if mutation and selected and head_run.get("status") == "passed":
             for name, lines in changed.items():
                 if not name.endswith(".py") or name.startswith("tests/"):
                     continue
@@ -150,11 +174,9 @@ def compare_tests(repo: Path, base: str, head: str, timeout: int = 120, max_muta
             indexes = set(random.Random(1337).sample(range(len(candidates)), max_mutants))
             candidates = [row for index, row in enumerate(candidates) if index in indexes]
         mutants = []
-        if mutation and head_run.get("status") == "passed":
+        if mutation and selected and head_run.get("status") == "passed":
             for filename, source, candidate in candidates:
-                mutated = source.replace(candidate["source"], candidate["mutated"], 1)
-                if mutated == source:
-                    continue
+                mutated = source[:candidate["start"]] + candidate["mutated"] + source[candidate["end"]:]
                 with tempfile.TemporaryDirectory(prefix="projectmind-mutant-") as mutant_temp:
                     mutant_root = Path(mutant_temp) / "head"
                     shutil.copytree(after, mutant_root, ignore=shutil.ignore_patterns(".projectmind-junit.xml", "__pycache__", ".pytest_cache"))
@@ -168,10 +190,12 @@ def compare_tests(repo: Path, base: str, head: str, timeout: int = 120, max_muta
         skip_reason = None
         if not mutation:
             skip_reason = "mutation was disabled with --no-mutation"
+        elif not selected:
+            skip_reason = "no changed or explicitly selected tests accompany this diff"
         elif head_run.get("status") != "passed":
             skip_reason = "head tests did not pass, so mutants were not run"
         elif not mutants:
             skip_reason = "no eligible mutants on changed Python source lines"
         mutation_result = {"considered": len(mutants), "killed": killed, "survivors": [item for item in mutants if item["status"] == "survived"],
                            "kill_rate": killed / len(mutants) if mutants else None, "skipped": bool(skip_reason), "reason": skip_reason, "results": mutants}
-        return {"base": base_run, "head": head_run, "tests": classifications, "regressions": regressions, "coverage": coverage, "mutation": mutation_result}
+        return {"base": base_run, "head": head_run, "selected_test_files": selected, "tests": classifications, "regressions": regressions, "coverage": coverage, "mutation": mutation_result}

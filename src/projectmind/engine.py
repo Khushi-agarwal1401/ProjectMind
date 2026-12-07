@@ -65,6 +65,22 @@ def mutation_candidates(source: str, changed: set[int], limit: int = 30) -> list
     """Produce deterministic source-span mutants on changed Python lines."""
     tree = ast.parse(source)
     candidates: list[dict[str, Any]] = []
+    lines = source.splitlines(keepends=True)
+    offsets = [0]
+    for line in lines:
+        offsets.append(offsets[-1] + len(line))
+
+    def span(node: ast.AST) -> tuple[int, int]:
+        start_line, end_line = node.lineno - 1, node.end_lineno - 1
+        start_prefix = lines[start_line].encode("utf-8")[:node.col_offset].decode("utf-8")
+        end_prefix = lines[end_line].encode("utf-8")[:node.end_col_offset].decode("utf-8")
+        return offsets[start_line] + len(start_prefix), offsets[end_line] + len(end_prefix)
+
+    def add(node: ast.AST, old: str, new: str, start: int | None = None, end: int | None = None) -> None:
+        node_start, node_end = span(node)
+        start = node_start if start is None else start
+        end = node_end if end is None else end
+        candidates.append({"line": node.lineno, "operator": old, "source": source[start:end], "mutated": new, "start": start, "end": end})
     replacements = {"==": "!=", "!=": "==", "<": ">=", ">=": "<", ">": "<=", "<=": ">",
                    "+": "-", "-": "+", "and": "or", "or": "and"}
     for node in ast.walk(tree):
@@ -86,18 +102,18 @@ def mutation_candidates(source: str, changed: set[int], limit: int = 30) -> list
                 tokens = list(re.finditer(rf"(?<!\w){re.escape(old)}(?!\w)", segment))
                 for token in tokens:
                     mutated = segment[:token.start()] + new + segment[token.end():]
-                    candidates.append({"line": node.lineno, "operator": old, "source": segment, "mutated": mutated})
+                    add(node, old, mutated)
         elif isinstance(node, ast.Constant) and isinstance(node.value, bool):
             segment = ast.get_source_segment(source, node)
             if segment in {"True", "False"}:
-                candidates.append({"line": node.lineno, "operator": "boolean", "source": segment, "mutated": "False" if segment == "True" else "True"})
+                add(node, "boolean", "False" if segment == "True" else "True")
         elif isinstance(node, ast.UnaryOp) and isinstance(node.op, ast.Not):
             segment = ast.get_source_segment(source, node)
-            candidates.append({"line": node.lineno, "operator": "not", "source": segment, "mutated": ast.get_source_segment(source, node.operand) or ""})
+            add(node, "not", ast.get_source_segment(source, node.operand) or "")
         elif isinstance(node, ast.Return) and node.value is not None:
             segment = ast.get_source_segment(source, node)
             if segment:
-                candidates.append({"line": node.lineno, "operator": "return_none", "source": segment, "mutated": "return None"})
+                add(node, "return_none", "return None")
     # Stable ordering and fixed cap make the selected set reproducible.
     candidates.sort(key=lambda item: (item["line"], item["operator"], item["source"]))
     if len(candidates) <= limit:

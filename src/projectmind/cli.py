@@ -6,6 +6,7 @@ import html
 import json
 import shutil
 import sys
+import tempfile
 from pathlib import Path
 
 from . import __version__
@@ -46,6 +47,7 @@ def _parser() -> argparse.ArgumentParser:
     verify.add_argument("--yes", action="store_true", help="acknowledge repository code execution")
     verify.add_argument("--no-run-app", action="store_true")
     verify.add_argument("--timeout", type=int, default=120)
+    verify.add_argument("--tests", nargs="*", default=None)
     verify.add_argument("--max-mutants", type=int, default=30)
     verify.add_argument("--no-mutation", action="store_true")
     demo = subs.add_parser("demo", help="run a deterministic offline example")
@@ -62,6 +64,77 @@ def _write_report(outdir: Path, report: dict) -> None:
     body = html.escape(canonical_json(report))
     page = "<!doctype html><html lang='en'><meta charset='utf-8'><meta name='viewport' content='width=device-width'><title>ProjectMind report</title><style>body{font:16px system-ui,sans-serif;max-width:1000px;margin:2rem auto;padding:0 1rem;color:#20242b;background:#fff}pre{white-space:pre-wrap;overflow-wrap:anywhere;background:#f2f4f7;padding:1rem;border-radius:8px}.badge{font-weight:700}</style><h1>ProjectMind verification</h1><p class='badge'>" + html.escape(report['trust_grade']) + " · " + html.escape(report['gate']['verdict']) + "</p><pre>" + body + "</pre></html>"
     (outdir / "report.html").write_text(page, encoding="utf-8")
+
+
+def _demo(name: str, destination: Path) -> dict:
+    """Build and verify a throwaway two-commit project; all outcomes are measured."""
+    with tempfile.TemporaryDirectory(prefix=f"projectmind-{name}-") as temp:
+        repo = Path(temp)
+        (repo / "shop").mkdir()
+        (repo / "tests").mkdir()
+        (repo / "shop" / "__init__.py").write_text("", encoding="utf-8")
+        base_code = "def total(items):\n    return sum(items)\n"
+        if name == "strong":
+            base_code += "\ndef apply_discount(amount, percent):\n    return amount\n"
+        (repo / "shop" / "cart.py").write_text(base_code, encoding="utf-8")
+        weak_test = '"""covers: AC-1"""\nfrom shop.cart import total\ndef test_existing_total():\n    assert total([40, 60]) == 100\n'
+        (repo / "tests" / "test_total.py").write_text(weak_test, encoding="utf-8")
+        for cmd in (["git", "init", "-q"], ["git", "config", "user.email", "projectmind@example.invalid"],
+                    ["git", "config", "user.name", "ProjectMind Demo"], ["git", "add", "."], ["git", "commit", "-qm", "base"]):
+            proc = run(cmd, repo)
+            if proc.returncode:
+                raise ProjectMindError(f"Demo setup failed at {cmd[0]}: {proc.stderr.strip()}. Check local Git availability.")
+        head_code = "def total(items):\n    return sum(items)\n\ndef apply_discount(amount, percent):\n    if percent > 100:\n        raise ValueError('percent must be at most 100')\n    return amount * (1 - percent / 100)\n"
+        (repo / "shop" / "cart.py").write_text(head_code, encoding="utf-8")
+        if name == "weak":
+            weak_behavior = '"""covers: AC-1"""\nfrom shop.cart import apply_discount\ndef test_discount_is_not_none():\n    assert apply_discount(100, 10) is not None\n'
+            (repo / "tests" / "test_discount.py").write_text(weak_behavior, encoding="utf-8")
+        else:
+            strong_test = '"""covers: AC-1"""\nfrom shop.cart import apply_discount\ndef test_ten_percent_discount():\n    assert apply_discount(100, 10) == 90\n'
+            error_test = '"""covers: AC-2"""\nimport pytest\nfrom shop.cart import apply_discount\ndef test_over_100_percent_raises():\n    with pytest.raises(ValueError):\n        apply_discount(100, 101)\n'
+            (repo / "tests" / "test_discount.py").write_text(strong_test, encoding="utf-8")
+            (repo / "tests" / "test_invalid.py").write_text(error_test, encoding="utf-8")
+        for cmd in (["git", "add", "."], ["git", "commit", "-qm", "change"]):
+            proc = run(cmd, repo)
+            if proc.returncode:
+                raise ProjectMindError(f"Demo commit failed: {proc.stderr.strip()}. Check local Git availability.")
+        evidence = compare_tests(repo, "HEAD~1", "HEAD", timeout=30, max_mutants=30)
+        classes = [item["classification"] for item in evidence["tests"].values()]
+        has_any = any(x in {"discriminating", "weak_discriminating"} for x in classes)
+        has_strong = "discriminating" in classes
+        ratio = evidence["coverage"]["ratio"]
+        kill = evidence["mutation"]["kill_rate"]
+        if evidence["regressions"] or evidence["head"]["status"] == "failed":
+            trust = "Broken"
+        elif evidence["head"]["status"] != "passed" or ratio is None or ratio < .5 or not has_any:
+            trust = "Unverified"
+        elif ratio >= .8 and kill is not None and kill >= .8 and has_strong:
+            trust = "High"
+        elif ratio >= .8 and (kill is None or kill >= .5):
+            trust = "Medium"
+        else:
+            trust = "Low"
+        statuses = {}
+        tagged_modules = {}
+        for test_file in (repo / "tests").glob("test_*.py"):
+            tagged_modules["tests." + test_file.stem] = test_file.read_text(encoding="utf-8")
+        for criterion in ("AC-1", "AC-2"):
+            relevant = [v["classification"] for k, v in evidence["tests"].items()
+                        if criterion in tagged_modules.get(k.split("::", 1)[0], "")]
+            status = "proven" if "discriminating" in relevant else "weakly_proven" if relevant else "unproven"
+            statuses[criterion] = {"status": status, "explanation": __import__("projectmind.explanations", fromlist=["explain"]).explain(status)}
+        complete = {"why": "Apply approved percentage discounts and reject invalid percentages.", "criteria": [{"id": "AC-1", "text": "10 percent off 100.00 totals 90.00", "steps": ["call discount"]}, {"id": "AC-2", "text": "discount above 100 percent raises ValueError", "steps": ["call with 101"]}], "allowed_paths": ["shop"], "preserve": ["total(items)"], "out_of_scope": ["tax"], "error_criteria": ["invalid percentage raises ValueError"], "open_questions": []}
+        complete["criteria"] = [dict(c, status=statuses[c["id"]]["status"]) for c in complete["criteria"]]
+        from .engine import gate
+        verdict, reasons = gate(trust, [], True)
+        if verdict == "PASS" and any(x["status"] != "proven" for x in statuses.values()):
+            verdict, reasons = "REVIEW", ["one or more criteria are not proven"]
+        from .explanations import explain
+        report = {"schema_version": 1, "demo": name, "tests": evidence, "coverage": evidence["coverage"], "mutation": evidence["mutation"], "criteria": statuses,
+                  "trust_grade": trust, "gate": {"verdict": verdict, "reasons": reasons}, "explanations": {trust: explain(trust), verdict: explain(verdict)},
+                  "limits": ["Synthetic, small example only.", "Mutation survivors may be equivalent mutants.", "Coverage is line level only."]}
+        _write_report(destination, report)
+        return report
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -117,7 +190,7 @@ def main(argv: list[str] | None = None) -> int:
             report = report_for(diff_proc.stdout)
             report["base"] = args.base
             report["head"] = args.head
-            test_evidence = compare_tests(root, args.base, args.head, args.timeout, max_mutants=max(0, args.max_mutants), mutation=not args.no_mutation)
+            test_evidence = compare_tests(root, args.base, args.head, args.timeout, max_mutants=max(0, args.max_mutants), mutation=not args.no_mutation, test_paths=args.tests)
             report["tests"] = test_evidence
             report["coverage"] = test_evidence["coverage"]
             report["mutation"] = test_evidence["mutation"]
@@ -174,8 +247,10 @@ def main(argv: list[str] | None = None) -> int:
             print(canonical_json({"created": ".projectmind/contract.json", "status": "starter only; criteria and allowed paths must be filled in"}))
             return 0
         if args.command == "demo":
-            print(canonical_json({"demo": args.name, "status": "DESIGNED ONLY", "reason": "Tier 1 demo scenarios are not implemented; no grade is fabricated."}))
-            return 2
+            dest = root / ".projectmind" / "demos" / args.name
+            result = _demo(args.name, dest)
+            print(canonical_json({"demo": args.name, "trust_grade": result["trust_grade"], "gate": result["gate"], "criteria": result["criteria"], "report": str(dest / "report.html")}))
+            return 0
         _parser().print_help()
         return 0
     except (ProjectMindError, OSError) as exc:

@@ -47,6 +47,10 @@ class EngineTests(unittest.TestCase):
         self.assertTrue(all(item["line"] in {2, 3, 4} for item in one))
         self.assertIn("return_none", {item["operator"] for item in one})
         self.assertTrue(any(item["operator"] == "and" for item in one))
+        candidate = next(item for item in one if item["operator"] == ">")
+        mutated = source[:candidate["start"]] + candidate["mutated"] + source[candidate["end"]:]
+        self.assertIn("x <= 1", mutated)
+        self.assertIn("return x + 2", mutated)
 
 
 if __name__ == "__main__":
