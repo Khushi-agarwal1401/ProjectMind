@@ -14,6 +14,7 @@ from pathlib import Path
 
 from . import __version__
 from .contracts import completeness, dump_contract, edge_case_suggestions, load_contract, suggested_questions, write_contract
+from .checks import check_lock_status, generate_checks, lock_checks
 from .engine import ProjectMindError, canonical_json, gate, report_for, run, sha256
 from .explanations import CATALOG, explain
 from .verification import compare_tests
@@ -54,6 +55,12 @@ def _parser() -> argparse.ArgumentParser:
         command = subs.add_parser(name)
         command.add_argument("--file", default=".projectmind/contract.toml")
         command.add_argument("--json", action="store_true")
+    checks = subs.add_parser("checks", help="generate and lock executable contract checks")
+    chsub = checks.add_subparsers(dest="checks_action", required=True)
+    for action in ("generate", "show", "lock"):
+        item = chsub.add_parser(action)
+        item.add_argument("--file", default=".projectmind/contract.toml")
+        item.add_argument("--json", action="store_true")
     verify = subs.add_parser("verify", help="report changed lines and current verification limits")
     verify.add_argument("--base", default="HEAD~1")
     verify.add_argument("--head", default="HEAD")
@@ -308,6 +315,41 @@ def main(argv: list[str] | None = None) -> int:
             result = {"contract": data, "completeness": completeness(data), "required_evidence": [{"criterion": c.get("id"), "evidence": "one discriminating executable check"} for c in data.get("criteria", [])], "preserve_targets": data.get("preserve", [])}
             print(canonical_json(result), end="")
             return 0
+        if args.command == "checks":
+            data = load_contract(root / args.file)
+            approval_path = root / ".projectmind" / "approved.json"
+            if not approval_path.exists():
+                raise ProjectMindError("Contract has not been approved. Review it, then run projectmind contract approve.")
+            approval = json.loads(approval_path.read_text(encoding="utf-8"))
+            digest = sha256(canonical_json(data).encode("utf-8"))
+            if approval.get("contract_hash") != digest:
+                raise ProjectMindError("Approved contract changed. Review it and run projectmind contract approve again.")
+            ident = str(data.get("id", "contract"))
+            safe_ident = "".join(ch if ch.isalnum() or ch in "._-" else "_" for ch in ident)
+            if safe_ident in {"", ".", ".."}:
+                raise ProjectMindError("Contract id cannot be used for a behavior-check directory. Choose letters, digits, dot, underscore or hyphen.")
+            check_dir = root / ".projectmind" / "checks" / safe_ident
+            lock_path = check_dir / "checks.lock.json"
+            if args.checks_action == "generate":
+                result = generate_checks(data, check_dir)
+                result["lock"] = check_lock_status(data, check_dir, lock_path)
+                valid = all(item["valid"] for item in result["checks"])
+            elif args.checks_action == "show":
+                files = []
+                if check_dir.exists():
+                    for path in sorted(check_dir.glob("*.py")):
+                        files.append({"path": str(path), "content": path.read_text(encoding="utf-8")})
+                result = {"contract_hash": digest, "checks": files, "lock": check_lock_status(data, check_dir, lock_path)}
+                valid = True
+            else:
+                generated = generate_checks(data, check_dir)
+                invalid = [item for item in generated["checks"] if not item["valid"]]
+                if invalid:
+                    raise ProjectMindError("Cannot lock invalid behavior checks: " + "; ".join(f"{item['criterion']}: {', '.join(item['errors'])}" for item in invalid))
+                result = lock_checks(data, check_dir, lock_path, approval["contract_hash"])
+                valid = True
+            print(canonical_json(result), end="")
+            return 0 if valid else 2
         if args.command == "history":
             reports = _stored_reports(root)
             entries = [{"run_id": item.get("run_id"), "created_at": item.get("created_at"), "contract_id": (item.get("contract") or {}).get("id"),
@@ -422,22 +464,29 @@ def main(argv: list[str] | None = None) -> int:
             report["trust_grade"] = trust
             if contract_info:
                 report["contract"] = {"id": contract_info.get("id"), "completeness": completeness(contract_info)}
+            ident = str(contract_info.get("id", "contract")) if contract_info else "contract"
+            safe_ident = "".join(ch if ch.isalnum() or ch in "._-" else "_" for ch in ident)
+            check_dir = root / ".projectmind" / "checks" / (safe_ident if safe_ident not in {"", ".", ".."} else "contract")
+            check_status = check_lock_status(contract_info or {}, check_dir, check_dir / "checks.lock.json")
+            report["behavior_checks"] = check_status
+            if check_status["tampered"]:
+                report["flags"].append({"kind": "check_tampered", "severity": "high", "explanation": check_status["reason"]})
             is_complete = bool(contract_info and completeness(contract_info)["valid"])
             criteria_proven = bool(test_evidence["criteria"]) and all(item["status"] == "proven" for item in test_evidence["criteria"].values())
             contract_warnings = bool(contract_info and completeness(contract_info)["warnings"])
             if any(flag.get("kind") == "test_weakened" for flag in report["flags"]) and trust not in {"Broken", "Unverified"}:
                 trust = "Low"
                 report["trust_grade"] = trust
-            report["gate"]["verdict"], report["gate"]["reasons"] = gate(trust, report["flags"], is_complete, tampered=False, criteria_proven=criteria_proven, contract_warnings=contract_warnings)
+            report["gate"]["verdict"], report["gate"]["reasons"] = gate(trust, report["flags"], is_complete, tampered=check_status["tampered"], criteria_proven=criteria_proven, contract_warnings=contract_warnings)
             report["explanations"] = {key: explain(key) for key in CATALOG}
             for flag in report["flags"]:
                 if flag.get("kind") in CATALOG:
                     report["explanations"][flag["kind"]] = explain(flag["kind"])
             if test_evidence["head"]["status"] == "cannot_run":
                 report["skipped_steps"] = [{"step": "pytest suite", "reason": test_evidence["head"]["reason"]}]
-            report["skipped_steps"] = ([{"step": "fault injection", "reason": test_evidence["mutation"]["reason"]}] if test_evidence["mutation"]["skipped"] else []) + [
-                {"step": "behavior checks and browser evidence", "reason": "behavior-check runner is not implemented"},
-            ]
+            report["skipped_steps"] = ([{"step": "fault injection", "reason": test_evidence["mutation"]["reason"]}] if test_evidence["mutation"]["skipped"] else [])
+            if not check_status["locked"]:
+                report["skipped_steps"].append({"step": "locked behavior checks", "reason": "checks have not been locked"})
             report["limits"].append("A passing test suite alone is not a verification pass; coverage and mutation evidence are missing.")
             target = root / args.out if args.out else root / ".projectmind" / "runs" / report["run_id"]
             _write_report(target, report)

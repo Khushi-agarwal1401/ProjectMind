@@ -1,4 +1,4 @@
-"""Versioned JSON change contracts and deterministic completeness checks."""
+"""Versioned TOML change contracts and deterministic completeness checks."""
 from __future__ import annotations
 
 import json
