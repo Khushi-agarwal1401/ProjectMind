@@ -66,6 +66,42 @@ class ProtocolTests(unittest.TestCase):
             finally:
                 os.chdir(previous)
 
+    @unittest.skipUnless(shutil.which("git"), "locked behavior verification needs git")
+    def test_approved_locked_cli_behavior_check_runs_through_verify(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            (repo / "marker.txt").write_text("old\n", encoding="utf-8")
+            for command in (["git", "init", "-q"], ["git", "config", "user.email", "pm@example.invalid"],
+                            ["git", "config", "user.name", "ProjectMind"], ["git", "add", "."], ["git", "commit", "-qm", "base"]):
+                subprocess.run(command, cwd=repo, check=True, capture_output=True)
+            (repo / "marker.txt").write_text("new\n", encoding="utf-8")
+            subprocess.run(["git", "add", "."], cwd=repo, check=True, capture_output=True)
+            subprocess.run(["git", "commit", "-qm", "head"], cwd=repo, check=True, capture_output=True)
+            state = repo / ".projectmind"
+            state.mkdir()
+            contract = {"schema_version": 1, "id": "CLI-BEHAVIOR", "title": "CLI result", "why": "Users need the new marker.",
+                        "criteria": [{"id": "AC-1", "text": "The CLI prints new.", "steps": [
+                            "run python3 -c 'from pathlib import Path; print(Path(\"marker.txt\").read_text())'", "expect_stdout_contains new"]}],
+                        "allowed_paths": ["marker.txt"], "preserve": ["marker output"], "out_of_scope": ["network"], "edge": ["missing marker"], "open_questions": []}
+            write_contract(state / "contract.toml", contract)
+            previous = Path.cwd()
+            try:
+                os.chdir(repo)
+                code, _ = self._call(["contract", "approve", "--json"])
+                self.assertEqual(code, 0)
+                code, generated = self._call(["checks", "generate", "--json"])
+                self.assertEqual(code, 0)
+                self.assertTrue(generated["checks"][0]["valid"])
+                code, _ = self._call(["checks", "lock", "--json"])
+                self.assertEqual(code, 0)
+                code, report = self._call(["verify", "--base", "HEAD~1", "--head", "HEAD", "--yes", "--max-mutants", "0", "--json"])
+                self.assertEqual(code, 0)
+                self.assertEqual(report["behavior_results"]["criteria"]["AC-1"]["classification"], "discriminating")
+                self.assertEqual(report["criteria"]["AC-1"]["status"], "proven")
+                self.assertTrue(report["behavior_checks"]["approved"])
+            finally:
+                os.chdir(previous)
+
     @unittest.skipUnless(shutil.which("pytest"), "verification acceptance needs pytest")
     def test_verified_contract_history_and_human_approval(self):
         with tempfile.TemporaryDirectory() as tmp:

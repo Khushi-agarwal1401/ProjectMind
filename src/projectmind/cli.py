@@ -23,7 +23,7 @@ from .diagnostics import create_debug_bundle, sqlite_backup
 from .spreadsheet import audit_sheet
 from .engine import ProjectMindError, canonical_json, gate, report_for, run, sha256
 from .explanations import CATALOG, explain
-from .verification import compare_tests
+from .verification import compare_behavior_checks, compare_tests
 
 
 def _parser() -> argparse.ArgumentParser:
@@ -607,6 +607,37 @@ def main(argv: list[str] | None = None) -> int:
             if args.claims_file:
                 report["claims"] = analyze_claims(_repo_file(root, args.claims_file, "Claims file").read_text(encoding="utf-8"), report)
             report["flags"] = list(test_evidence["integrity"]["flags"])
+            ident = str(contract_info.get("id", "contract")) if contract_info else "contract"
+            safe_ident = "".join(ch if ch.isalnum() or ch in "._-" else "_" for ch in ident)
+            check_dir = root / ".projectmind" / "checks" / (safe_ident if safe_ident not in {"", ".", ".."} else "contract")
+            check_status = check_lock_status(contract_info or {}, check_dir, check_dir / "checks.lock.json")
+            approval_path = root / ".projectmind" / "approved.json"
+            try:
+                approval = json.loads(approval_path.read_text(encoding="utf-8")) if approval_path.exists() else {}
+            except json.JSONDecodeError:
+                approval = {}
+            approved_current = bool(contract_info and approval.get("contract_hash") == sha256(canonical_json(contract_info).encode("utf-8")))
+            if check_status["locked"] and not approved_current:
+                check_status["tampered"] = True
+                check_status["reason"] = "check lock is not backed by the current contract approval"
+            behavior_evidence = ({"criteria": {}, "checks": [], "skipped": [{"reason": "current contract is not approved"}]}
+                                 if not approved_current or check_status["tampered"] else
+                                 compare_behavior_checks(root, args.base, args.head, contract_info, check_dir, check_dir / "checks.lock.json", args.timeout, args.reruns))
+            report["behavior_checks"] = {**check_status, "approved": approved_current}
+            report["behavior_results"] = behavior_evidence
+            for criterion_id, behavior in behavior_evidence["criteria"].items():
+                current = report["criteria"].get(criterion_id, {})
+                classification = behavior.get("classification")
+                if classification == "broken":
+                    current["status"] = "broken"
+                elif classification == "discriminating":
+                    current["status"] = "proven"
+                elif classification == "non_discriminating" and current.get("status") in {None, "unproven"}:
+                    current["status"] = "weakly_proven"
+                current["behavior_check"] = behavior
+                report["criteria"][criterion_id] = current
+            if check_status["tampered"]:
+                report["flags"].append({"kind": "check_tampered", "severity": "high", "explanation": check_status["reason"]})
             for name in test_evidence["preserved_behavior"]["failures"]:
                 severity = "medium" if contract_info and any(name.split("::")[-1] in str(x) for x in contract_info.get("preserve", [])) else "high"
                 report["flags"].append({"kind": "behavior_changed", "severity": severity, "test": name, "explanation": "A base-version test failed against head code; review preserved behavior and update the approved contract if this change is intended."})
@@ -614,13 +645,14 @@ def main(argv: list[str] | None = None) -> int:
                 if flag.get("kind") in CATALOG:
                     flag["plain_language"] = explain(flag["kind"])
             classes = [item["classification"] for item in test_evidence["tests"].values()]
-            has_discriminating = "discriminating" in classes
-            has_any_discriminating = has_discriminating or "weak_discriminating" in classes
+            behavior_classes = [item.get("classification") for item in behavior_evidence["criteria"].values()]
+            has_discriminating = "discriminating" in classes or "discriminating" in behavior_classes
+            has_any_discriminating = has_discriminating or "weak_discriminating" in classes or "non_discriminating" in behavior_classes
             ratio = test_evidence["coverage"]["ratio"]
             kill_rate = test_evidence["mutation"]["kill_rate"]
-            if test_evidence["regressions"] or test_evidence["head"]["status"] == "failed":
+            if test_evidence["regressions"] or test_evidence["head"]["status"] == "failed" or "broken" in behavior_classes:
                 trust = "Broken"
-            elif test_evidence["head"]["status"] != "passed" or test_evidence["flaky_tests"] or ratio is None or ratio < .5 or not has_any_discriminating:
+            elif test_evidence["head"]["status"] not in {"passed", "no_tests", "skipped"} or test_evidence["flaky_tests"] or "flaky" in behavior_classes or ratio is None or ratio < .5 or not has_any_discriminating:
                 trust = "Unverified"
             elif ratio >= .8 and kill_rate is not None and kill_rate >= .8 and has_discriminating:
                 trust = "High"
@@ -632,15 +664,9 @@ def main(argv: list[str] | None = None) -> int:
                 trust = "Medium"
             report["trust_grade"] = trust
             if contract_info:
-                report["contract"] = {"id": contract_info.get("id"), "allowed_paths": contract_info.get("allowed_paths", []), "completeness": completeness(contract_info)}
-            ident = str(contract_info.get("id", "contract")) if contract_info else "contract"
-            safe_ident = "".join(ch if ch.isalnum() or ch in "._-" else "_" for ch in ident)
-            check_dir = root / ".projectmind" / "checks" / (safe_ident if safe_ident not in {"", ".", ".."} else "contract")
-            check_status = check_lock_status(contract_info or {}, check_dir, check_dir / "checks.lock.json")
-            report["behavior_checks"] = check_status
-            if check_status["tampered"]:
-                report["flags"].append({"kind": "check_tampered", "severity": "high", "explanation": check_status["reason"]})
-            is_complete = bool(contract_info and completeness(contract_info)["valid"])
+                report["contract"] = {"id": contract_info.get("id"), "allowed_paths": contract_info.get("allowed_paths", []),
+                                       "approved": approved_current, "completeness": completeness(contract_info)}
+            is_complete = bool(contract_info and approved_current and completeness(contract_info)["valid"])
             criteria_proven = bool(test_evidence["criteria"]) and all(item["status"] == "proven" for item in test_evidence["criteria"].values())
             contract_warnings = bool(contract_info and completeness(contract_info)["warnings"])
             if any(flag.get("kind") == "test_weakened" for flag in report["flags"]) and trust not in {"Broken", "Unverified"}:
@@ -656,6 +682,8 @@ def main(argv: list[str] | None = None) -> int:
             report["skipped_steps"] = ([{"step": "fault injection", "reason": test_evidence["mutation"]["reason"]}] if test_evidence["mutation"]["skipped"] else [])
             if not check_status["locked"]:
                 report["skipped_steps"].append({"step": "locked behavior checks", "reason": "checks have not been locked"})
+            for item in behavior_evidence.get("skipped", []):
+                report["skipped_steps"].append({"step": "generated behavior checks", "reason": item.get("reason", "check not run")})
             report["limits"].append("A passing test suite alone is not a verification pass; coverage and mutation evidence are missing.")
             report["evidence_backed"] = evidence_backed(report)
             report["review_queue"] = review_queue(report)

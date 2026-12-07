@@ -15,6 +15,7 @@ from typing import Any
 
 from .engine import ProjectMindError, changed_lines, mutation_candidates, run
 from .integrity import analyze_integrity, test_weakening
+from .checks import generate_checks, validate_steps
 
 
 def _snapshot(repo: Path, ref: str, target: Path) -> None:
@@ -40,6 +41,83 @@ def _snapshot(repo: Path, ref: str, target: Path) -> None:
                     destination.write_bytes(stream.read())
                 if member.mode & 0o111:
                     destination.chmod(destination.stat().st_mode | 0o111)
+
+
+def compare_behavior_checks(repo: Path, base: str, head: str, contract: dict[str, Any], check_dir: Path,
+                            lock_path: Path, timeout: int = 30, reruns: int = 1) -> dict[str, Any]:
+    """Execute locked CLI behavior checks in isolated snapshots; app-bound DSL stays explicitly skipped."""
+    from .checks import check_lock_status
+
+    lock = check_lock_status(contract, check_dir, lock_path)
+    if not lock["locked"] or lock["tampered"]:
+        reason = lock["reason"] or "behavior checks have not been locked"
+        return {"criteria": {}, "checks": [], "skipped": [{"reason": reason}]}
+    criteria: dict[str, Any] = {}
+    check_files = {path.stem: path for path in check_dir.glob("*.py")}
+    with tempfile.TemporaryDirectory(prefix="projectmind-behavior-") as temp:
+        temp_root = Path(temp)
+        before, after = temp_root / "base", temp_root / "head"
+        before.mkdir(); after.mkdir()
+        _snapshot(repo, base, before)
+        _snapshot(repo, head, after)
+        package_root = str(Path(__file__).resolve().parent.parent)
+        for item in contract.get("criteria", []):
+            ident = str(item.get("id", ""))
+            steps = validate_steps(item.get("steps", [])) if item.get("steps") else {"valid": False, "steps": [], "errors": ["criterion has no executable steps"]}
+            if not steps["valid"]:
+                criteria[ident] = {"before": "not_run", "after": "not_run", "classification": "unproven", "reason": "; ".join(steps["errors"])}
+                continue
+            commands = [step["command"] for step in steps["steps"]]
+            if "request" in commands or set(commands) & {"goto", "click", "fill", "press", "select", "expect_text", "expect_visible", "expect_hidden", "expect_url", "expect_count", "reload", "back"}:
+                criteria[ident] = {"before": "not_run", "after": "not_run", "classification": "unverified", "reason": "app lifecycle or browser execution is not implemented"}
+                continue
+            safe_ident = re.sub(r"[^A-Za-z0-9_-]", "_", ident)
+            check_file = check_files.get(safe_ident)
+            if check_file is None:
+                criteria[ident] = {"before": "not_run", "after": "not_run", "classification": "unproven", "reason": "locked generated check file is missing"}
+                continue
+            destinations = []
+            for snapshot in (before, after):
+                target = snapshot / "projectmind_behavior_check.py"
+                target.write_bytes(check_file.read_bytes())
+                destinations.append((snapshot, target))
+            def invoke(snapshot: Path, target: Path) -> dict[str, str]:
+                env = {"PATH": os.environ.get("PATH", ""), "PYTHONDONTWRITEBYTECODE": "1", "PYTHONIOENCODING": "utf-8",
+                       "PYTHONPATH": package_root + os.pathsep + str(snapshot)}
+                try:
+                    proc = subprocess.run([sys.executable, str(target)], cwd=snapshot, env=env, capture_output=True, text=True,
+                                           timeout=timeout, check=False)
+                except subprocess.TimeoutExpired:
+                    return {"status": "timed_out", "stdout": "", "stderr": "behavior check timed out"}
+                if "skipped: browser not available" in proc.stderr:
+                    status = "skipped"
+                else:
+                    status = "passed" if proc.returncode == 0 else "failed"
+                from .diagnostics import _scrub
+                return {"status": status, "stdout": _scrub(proc.stdout[-4000:]), "stderr": _scrub(proc.stderr[-4000:])}
+            old_result = invoke(*destinations[0])
+            old_status = old_result["status"]
+            head_runs = [invoke(*destinations[1]) for _ in range(max(1, min(3, reruns + 1)))]
+            head_statuses = [result["status"] for result in head_runs]
+            if "skipped" in head_statuses:
+                classification = "unverified"
+                new_status = "skipped"
+                reason = "skipped: browser not available"
+            elif len(set(head_statuses)) > 1:
+                classification = "flaky"
+                new_status = head_statuses[0]
+                reason = "head check produced inconsistent results across reruns"
+            else:
+                new_status = head_statuses[0]
+                reason = None
+                classification = ("broken" if new_status == "failed" else
+                                  "unverified" if new_status == "timed_out" or old_status == "timed_out" else
+                                  "discriminating" if old_status == "failed" and new_status == "passed" else
+                                  "non_discriminating" if old_status == "passed" and new_status == "passed" else "unverified")
+            criteria[ident] = {"before": old_status, "after": new_status, "before_output": {"stdout": old_result["stdout"], "stderr": old_result["stderr"]},
+                               "reruns": head_runs,
+                               "classification": classification, "reason": reason}
+    return {"criteria": criteria, "checks": sorted(check_files), "skipped": []}
 
 
 def _copy_changed_tests(repo: Path, head_tree: Path, base_tree: Path, base: str, head: str) -> None:

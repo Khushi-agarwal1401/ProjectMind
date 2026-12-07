@@ -1,8 +1,10 @@
 import tempfile
+import subprocess
 import unittest
 from pathlib import Path
 
-from projectmind.checks import check_lock_status, generate_checks, lock_checks, validate_steps
+from projectmind.checks import check_lock_status, contract_digest, generate_checks, lock_checks, validate_steps
+from projectmind.verification import compare_behavior_checks
 
 
 class BehaviorCheckTests(unittest.TestCase):
@@ -26,6 +28,29 @@ class BehaviorCheckTests(unittest.TestCase):
             self.assertTrue(check_lock_status(contract, directory, lock_path)["tampered"])
             with self.assertRaisesRegex(ValueError, "changed without a new approved contract"):
                 lock_checks(contract, directory, lock_path, generated["contract_hash"])
+
+    @unittest.skipUnless(__import__("shutil").which("git"), "behavior checks need git")
+    def test_locked_cli_check_fails_on_base_and_passes_on_head(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            (repo / "marker.txt").write_text("old\n", encoding="utf-8")
+            for command in (["git", "init", "-q"], ["git", "config", "user.email", "checks@example.invalid"],
+                            ["git", "config", "user.name", "ProjectMind Checks"], ["git", "add", "."], ["git", "commit", "-qm", "base"]):
+                subprocess.run(command, cwd=repo, check=True, capture_output=True)
+            base = subprocess.run(["git", "rev-parse", "HEAD"], cwd=repo, check=True, capture_output=True, text=True).stdout.strip()
+            (repo / "marker.txt").write_text("new\n", encoding="utf-8")
+            subprocess.run(["git", "add", "."], cwd=repo, check=True, capture_output=True)
+            subprocess.run(["git", "commit", "-qm", "head"], cwd=repo, check=True, capture_output=True)
+            head = subprocess.run(["git", "rev-parse", "HEAD"], cwd=repo, check=True, capture_output=True, text=True).stdout.strip()
+            contract = {"id": "CLI-1", "app": {}, "criteria": [{"id": "AC-1", "steps": [
+                "run python3 -c 'from pathlib import Path; print(Path(\"marker.txt\").read_text())'", "expect_stdout_contains new"]}]}
+            check_dir = repo / ".projectmind" / "checks" / "CLI-1"
+            generated = generate_checks(contract, check_dir)
+            lock_checks(contract, check_dir, check_dir / "checks.lock.json", contract_digest(contract))
+            evidence = compare_behavior_checks(repo, base, head, contract, check_dir, check_dir / "checks.lock.json", timeout=10, reruns=1)
+            self.assertEqual(evidence["criteria"]["AC-1"]["before"], "failed")
+            self.assertEqual(evidence["criteria"]["AC-1"]["after"], "passed", evidence["criteria"]["AC-1"])
+            self.assertEqual(evidence["criteria"]["AC-1"]["classification"], "discriminating")
 
 
 if __name__ == "__main__":
