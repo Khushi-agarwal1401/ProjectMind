@@ -46,6 +46,8 @@ def _parser() -> argparse.ArgumentParser:
     verify.add_argument("--yes", action="store_true", help="acknowledge repository code execution")
     verify.add_argument("--no-run-app", action="store_true")
     verify.add_argument("--timeout", type=int, default=120)
+    verify.add_argument("--max-mutants", type=int, default=30)
+    verify.add_argument("--no-mutation", action="store_true")
     demo = subs.add_parser("demo", help="run a deterministic offline example")
     demo.add_argument("name", choices=("weak", "strong"))
     demo.add_argument("--json", action="store_true")
@@ -115,20 +117,27 @@ def main(argv: list[str] | None = None) -> int:
             report = report_for(diff_proc.stdout)
             report["base"] = args.base
             report["head"] = args.head
-            test_evidence = compare_tests(root, args.base, args.head, args.timeout)
+            test_evidence = compare_tests(root, args.base, args.head, args.timeout, max_mutants=max(0, args.max_mutants), mutation=not args.no_mutation)
             report["tests"] = test_evidence
             report["coverage"] = test_evidence["coverage"]
+            report["mutation"] = test_evidence["mutation"]
             classes = [item["classification"] for item in test_evidence["tests"].values()]
-            has_discriminating = any(label in {"discriminating", "weak_discriminating"} for label in classes)
+            has_discriminating = "discriminating" in classes
+            has_any_discriminating = has_discriminating or "weak_discriminating" in classes
             ratio = test_evidence["coverage"]["ratio"]
+            kill_rate = test_evidence["mutation"]["kill_rate"]
             if test_evidence["regressions"] or test_evidence["head"]["status"] == "failed":
                 trust = "Broken"
-            elif test_evidence["head"]["status"] != "passed" or ratio is None or ratio < .5 or not has_discriminating:
+            elif test_evidence["head"]["status"] != "passed" or ratio is None or ratio < .5 or not has_any_discriminating:
                 trust = "Unverified"
-            elif ratio < .8:
+            elif ratio >= .8 and kill_rate is not None and kill_rate >= .8 and has_discriminating:
+                trust = "High"
+            elif ratio >= .8 and (kill_rate is None or kill_rate >= .5):
+                trust = "Medium"
+            elif ratio < .8 or (kill_rate is not None and kill_rate < .5):
                 trust = "Low"
             else:
-                trust = "Medium"  # Mutation execution is skipped, so a high grade is not possible.
+                trust = "Medium"
             report["trust_grade"] = trust
             contract_info = None
             contract_path = root / ".projectmind" / "contract.json"
@@ -145,8 +154,7 @@ def main(argv: list[str] | None = None) -> int:
             report["explanations"][report["gate"]["verdict"]] = explain(report["gate"]["verdict"])
             if test_evidence["head"]["status"] == "cannot_run":
                 report["skipped_steps"] = [{"step": "pytest suite", "reason": test_evidence["head"]["reason"]}]
-            report["skipped_steps"] = [
-                {"step": "fault injection", "reason": "mutation candidates are generated but not executed"},
+            report["skipped_steps"] = ([{"step": "fault injection", "reason": test_evidence["mutation"]["reason"]}] if test_evidence["mutation"]["skipped"] else []) + [
                 {"step": "behavior checks and browser evidence", "reason": "behavior-check runner is not implemented"},
             ]
             report["limits"].append("A passing test suite alone is not a verification pass; coverage and mutation evidence are missing.")

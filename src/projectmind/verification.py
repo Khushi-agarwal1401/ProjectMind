@@ -12,7 +12,7 @@ import xml.etree.ElementTree as ET
 from pathlib import Path, PurePosixPath
 from typing import Any
 
-from .engine import ProjectMindError, changed_lines, run
+from .engine import ProjectMindError, changed_lines, mutation_candidates, run
 
 
 def _snapshot(repo: Path, ref: str, target: Path) -> None:
@@ -52,18 +52,21 @@ def _copy_changed_tests(repo: Path, head_tree: Path, base_tree: Path, base: str,
             shutil.copy2(source, target)
 
 
-def _pytest(snapshot: Path, timeout: int) -> dict[str, Any]:
+def _pytest(snapshot: Path, timeout: int, trace: bool = True) -> dict[str, Any]:
     if not (snapshot / "tests").exists():
         return {"status": "skipped", "reason": "repository has no tests directory", "cases": {}}
     junit = snapshot / ".projectmind-junit.xml"
     trace_dir = snapshot.parent / f".trace-{snapshot.name}"
-    trace_dir.mkdir(parents=True, exist_ok=True)
     coverage_path = trace_dir / "coverage.json"
-    sitecustomize = '''import atexit, json, os, sys\nroot=os.path.realpath(os.environ.get("PROJECTMIND_TRACE_ROOT", ""))\noutput=os.environ.get("PROJECTMIND_TRACE_FILE")\nhits={}\ndef trace(frame,event,arg):\n    if event == "line":\n        path=os.path.realpath(frame.f_code.co_filename)\n        if root and path.startswith(root + os.sep): hits.setdefault(path, set()).add(frame.f_lineno)\n    return trace\ndef save():\n    if output:\n        with open(output,"w",encoding="utf-8") as f: json.dump({k:sorted(v) for k,v in hits.items()},f)\nsys.settrace(trace)\natexit.register(save)\n'''
-    (trace_dir / "sitecustomize.py").write_text(sitecustomize, encoding="utf-8")
+    if trace:
+        trace_dir.mkdir(parents=True, exist_ok=True)
+        sitecustomize = '''import atexit, json, os, sys\nroot=os.path.realpath(os.environ.get("PROJECTMIND_TRACE_ROOT", ""))\noutput=os.environ.get("PROJECTMIND_TRACE_FILE")\nhits={}\ndef trace(frame,event,arg):\n    path=frame.f_code.co_filename\n    if path == root or path.startswith(root + os.sep):\n        if event == "line": hits.setdefault(os.path.realpath(path), set()).add(frame.f_lineno)\n        return trace\n    return None\ndef save():\n    if output:\n        with open(output,"w",encoding="utf-8") as f: json.dump({k:sorted(v) for k,v in hits.items()},f)\nsys.settrace(trace)\natexit.register(save)\n'''
+        (trace_dir / "sitecustomize.py").write_text(sitecustomize, encoding="utf-8")
+    path_prefix = (str(trace_dir) + os.pathsep) if trace else ""
     env = {"PATH": os.environ.get("PATH", ""), "PYTHONDONTWRITEBYTECODE": "1", "PYTHONIOENCODING": "utf-8",
-           "PYTHONPATH": str(trace_dir) + os.pathsep + str(snapshot / "src") + os.pathsep + str(snapshot),
-           "PROJECTMIND_TRACE_ROOT": str(snapshot), "PROJECTMIND_TRACE_FILE": str(coverage_path)}
+           "PYTHONPATH": path_prefix + str(snapshot / "src") + os.pathsep + str(snapshot)}
+    if trace:
+        env.update({"PROJECTMIND_TRACE_ROOT": str(snapshot), "PROJECTMIND_TRACE_FILE": str(coverage_path)})
     executable = shutil.which("pytest")
     command = ([executable, "-q", f"--junitxml={junit}", "tests"] if executable else [sys.executable, "-m", "pytest", "-q", f"--junitxml={junit}", "tests"])
     try:
@@ -91,7 +94,7 @@ def _pytest(snapshot: Path, timeout: int) -> dict[str, Any]:
     return {"status": status, "exit_code": proc.returncode, "cases": cases, "coverage": coverage, "output": (proc.stdout + proc.stderr)[-8000:]}
 
 
-def compare_tests(repo: Path, base: str, head: str, timeout: int = 120) -> dict[str, Any]:
+def compare_tests(repo: Path, base: str, head: str, timeout: int = 120, max_mutants: int = 30, mutation: bool = True) -> dict[str, Any]:
     """Run base and head test trees in temporary, read-only-to-audit-repo copies."""
     with tempfile.TemporaryDirectory(prefix="projectmind-") as temp:
         root = Path(temp)
@@ -130,4 +133,45 @@ def compare_tests(repo: Path, base: str, head: str, timeout: int = 120) -> dict[
                 label = "unclassified"
             classifications[name] = {"before": old, "after": new, "classification": label}
         regressions = sorted(name for name, values in classifications.items() if values["before"] == "passed" and values["after"] != "passed")
-        return {"base": base_run, "head": head_run, "tests": classifications, "regressions": regressions, "coverage": coverage}
+        candidates = []
+        if mutation and head_run.get("status") == "passed":
+            for name, lines in changed.items():
+                if not name.endswith(".py") or name.startswith("tests/"):
+                    continue
+                source_path = after / name
+                try:
+                    source = source_path.read_text(encoding="utf-8")
+                except (OSError, UnicodeDecodeError):
+                    continue
+                candidates.extend((name, source, item) for item in mutation_candidates(source, lines, limit=max_mutants))
+        candidates.sort(key=lambda row: (row[0], row[2]["line"], row[2]["operator"], row[2]["source"]))
+        if len(candidates) > max_mutants:
+            import random
+            indexes = set(random.Random(1337).sample(range(len(candidates)), max_mutants))
+            candidates = [row for index, row in enumerate(candidates) if index in indexes]
+        mutants = []
+        if mutation and head_run.get("status") == "passed":
+            for filename, source, candidate in candidates:
+                mutated = source.replace(candidate["source"], candidate["mutated"], 1)
+                if mutated == source:
+                    continue
+                with tempfile.TemporaryDirectory(prefix="projectmind-mutant-") as mutant_temp:
+                    mutant_root = Path(mutant_temp) / "head"
+                    shutil.copytree(after, mutant_root, ignore=shutil.ignore_patterns(".projectmind-junit.xml", "__pycache__", ".pytest_cache"))
+                    target = mutant_root / filename
+                    target.write_text(mutated, encoding="utf-8")
+                    result = _pytest(mutant_root, min(timeout, 30), trace=False)
+                mutants.append({"file": filename, "line": candidate["line"], "operator": candidate["operator"],
+                                "status": "killed" if result["status"] != "passed" else "survived",
+                                "classification": "possibly equivalent" if result["status"] == "passed" else None})
+        killed = sum(1 for item in mutants if item["status"] == "killed")
+        skip_reason = None
+        if not mutation:
+            skip_reason = "mutation was disabled with --no-mutation"
+        elif head_run.get("status") != "passed":
+            skip_reason = "head tests did not pass, so mutants were not run"
+        elif not mutants:
+            skip_reason = "no eligible mutants on changed Python source lines"
+        mutation_result = {"considered": len(mutants), "killed": killed, "survivors": [item for item in mutants if item["status"] == "survived"],
+                           "kill_rate": killed / len(mutants) if mutants else None, "skipped": bool(skip_reason), "reason": skip_reason, "results": mutants}
+        return {"base": base_run, "head": head_run, "tests": classifications, "regressions": regressions, "coverage": coverage, "mutation": mutation_result}
