@@ -1,5 +1,6 @@
 import tempfile
 import unittest
+from contextlib import closing
 from pathlib import Path
 
 try:
@@ -63,6 +64,39 @@ class WebApiTests(unittest.TestCase):
             with app.state.store.connect() as db:
                 row = db.execute("SELECT action,object_id FROM audit_log").fetchone()
             self.assertEqual(tuple(row), ("project.delete", project_id))
+
+    def test_workspace_screens_contract_versions_and_behavior_approval(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            app = create_app(Path(tmp) / "web.sqlite3")
+            client = TestClient(app)
+            screens = ("connect", "projects", "contract", "review", "checks", "setup", "report", "evidence", "history", "ledger", "settings", "team", "ci")
+            for screen in screens:
+                response = client.get("/screens/" + screen)
+                self.assertEqual(response.status_code, 200, screen)
+                self.assertIn("Main navigation", response.text)
+                self.assertIn("aria-live=polite", response.text)
+                self.assertIn("tokens.css", response.text)
+            self.assertEqual(client.get("/static/tokens.css").status_code, 200)
+            project = client.post("/api/v1/projects", json={"name": "demo", "repository_path": "/tmp/demo"}).json()
+            contract = client.post("/api/v1/contracts", json={"content": {"project_id": project["id"], "title": "Discount", "why": "Customers need a discount."}})
+            self.assertEqual(contract.status_code, 201)
+            self.assertEqual(client.get("/api/v1/contracts").json()["items"][0]["version"], 1)
+            behavior = client.post("/api/v1/behaviors", json={"project_id": project["id"], "text": "Ten percent off totals ninety."}).json()
+            self.assertEqual(behavior["status"], "draft")
+            self.assertEqual(client.post(f"/api/v1/behaviors/{behavior['id']}/approve").json()["status"], "approved")
+            self.assertEqual(client.get("/api/v1/behaviors").json()["items"][0]["status"], "approved")
+
+    def test_store_refuses_newer_database_schema(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            import sqlite3
+            path = Path(tmp) / "newer.sqlite3"
+            with closing(sqlite3.connect(path)) as db:
+                db.execute("BEGIN")
+                db.execute("CREATE TABLE schema_migrations(version INTEGER PRIMARY KEY, applied_at TEXT NOT NULL)")
+                db.execute("INSERT INTO schema_migrations VALUES(999,'now')")
+                db.commit()
+            with self.assertRaisesRegex(RuntimeError, "newer than this ProjectMind version supports"):
+                Store(path)
 
 
 if __name__ == "__main__":

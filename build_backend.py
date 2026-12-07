@@ -29,7 +29,7 @@ def build_wheel(wheel_directory, config_settings=None, metadata_directory=None):
     filename = f"{NAME}-{VERSION}-py3-none-any.whl"
     entries = {}
     for path in sorted(Path("src/projectmind").rglob("*")):
-        if path.is_file() and (path.suffix == ".py" or path.suffix == ".sql"):
+        if path.is_file() and (path.suffix in {".py", ".sql", ".css"}):
             entries[f"projectmind/{path.relative_to('src/projectmind').as_posix()}"] = path.read_bytes()
     entries[f"{DIST}/METADATA"] = f"Metadata-Version: 2.1\nName: {NAME}\nVersion: {VERSION}\nRequires-Python: >=3.11\nProvides-Extra: web\nRequires-Dist: fastapi==0.142.2; extra == 'web'\nRequires-Dist: uvicorn==0.54.0; extra == 'web'\n\n".encode()
     entries[f"{DIST}/WHEEL"] = b"Wheel-Version: 1.0\nGenerator: projectmind-offline-backend\nRoot-Is-Purelib: true\nTag: py3-none-any\n"
