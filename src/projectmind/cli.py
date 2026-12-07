@@ -10,7 +10,7 @@ from pathlib import Path
 
 from . import __version__
 from .contracts import completeness, edge_case_suggestions, load_contract, suggested_questions
-from .engine import ProjectMindError, canonical_json, report_for, run
+from .engine import ProjectMindError, canonical_json, gate, report_for, run
 from .verification import compare_tests
 
 
@@ -117,16 +117,35 @@ def main(argv: list[str] | None = None) -> int:
             report["head"] = args.head
             test_evidence = compare_tests(root, args.base, args.head, args.timeout)
             report["tests"] = test_evidence
+            report["coverage"] = test_evidence["coverage"]
+            classes = [item["classification"] for item in test_evidence["tests"].values()]
+            has_discriminating = any(label in {"discriminating", "weak_discriminating"} for label in classes)
+            ratio = test_evidence["coverage"]["ratio"]
             if test_evidence["regressions"] or test_evidence["head"]["status"] == "failed":
-                report["trust_grade"] = "Broken"
-                report["gate"] = {"verdict": "BLOCK", "reasons": ["a regression or test failure exists"]}
-                from .explanations import explain
-                report["explanations"]["Broken"] = explain("Broken")
-                report["explanations"]["BLOCK"] = explain("BLOCK")
+                trust = "Broken"
+            elif test_evidence["head"]["status"] != "passed" or ratio is None or ratio < .5 or not has_discriminating:
+                trust = "Unverified"
+            elif ratio < .8:
+                trust = "Low"
+            else:
+                trust = "Medium"  # Mutation execution is skipped, so a high grade is not possible.
+            report["trust_grade"] = trust
+            contract_info = None
+            contract_path = root / ".projectmind" / "contract.json"
+            if contract_path.exists():
+                try:
+                    contract_info = load_contract(contract_path)
+                    report["contract"] = {"id": contract_info.get("id"), "completeness": completeness(contract_info)}
+                except ValueError as exc:
+                    report["contract"] = {"completeness": {"valid": False, "errors": [str(exc)], "warnings": []}}
+            is_complete = bool(contract_info and completeness(contract_info)["valid"])
+            report["gate"]["verdict"], report["gate"]["reasons"] = gate(trust, report["flags"], is_complete, tampered=False)
+            from .explanations import explain
+            report["explanations"][trust] = explain(trust)
+            report["explanations"][report["gate"]["verdict"]] = explain(report["gate"]["verdict"])
             if test_evidence["head"]["status"] == "cannot_run":
                 report["skipped_steps"] = [{"step": "pytest suite", "reason": test_evidence["head"]["reason"]}]
             report["skipped_steps"] = [
-                {"step": "changed-line coverage", "reason": "coverage.py is not installed or V5 is not connected"},
                 {"step": "fault injection", "reason": "mutation candidates are generated but not executed"},
                 {"step": "behavior checks and browser evidence", "reason": "behavior-check runner is not implemented"},
             ]
@@ -136,7 +155,8 @@ def main(argv: list[str] | None = None) -> int:
             if args.json:
                 print(canonical_json(report), end="")
             else:
-                print(f"{report['gate']['verdict']} · {report['trust_grade']} — no tests were run")
+                head_result = report["tests"]["head"]["status"]
+                print(f"{report['gate']['verdict']} · {report['trust_grade']} — head tests: {head_result}; changed-line coverage: {report['coverage']['ratio']}")
                 print(f"Report: {target / 'report.html'}")
             return 0
         if args.command == "quickstart":

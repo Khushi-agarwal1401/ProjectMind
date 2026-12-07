@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import os
+import json
 import shutil
 import subprocess
 import sys
@@ -11,7 +12,7 @@ import xml.etree.ElementTree as ET
 from pathlib import Path, PurePosixPath
 from typing import Any
 
-from .engine import ProjectMindError, run
+from .engine import ProjectMindError, changed_lines, run
 
 
 def _snapshot(repo: Path, ref: str, target: Path) -> None:
@@ -55,7 +56,14 @@ def _pytest(snapshot: Path, timeout: int) -> dict[str, Any]:
     if not (snapshot / "tests").exists():
         return {"status": "skipped", "reason": "repository has no tests directory", "cases": {}}
     junit = snapshot / ".projectmind-junit.xml"
-    env = {"PATH": os.environ.get("PATH", ""), "PYTHONDONTWRITEBYTECODE": "1", "PYTHONIOENCODING": "utf-8", "PYTHONPATH": str(snapshot / "src") + os.pathsep + str(snapshot)}
+    trace_dir = snapshot.parent / f".trace-{snapshot.name}"
+    trace_dir.mkdir(parents=True, exist_ok=True)
+    coverage_path = trace_dir / "coverage.json"
+    sitecustomize = '''import atexit, json, os, sys\nroot=os.path.realpath(os.environ.get("PROJECTMIND_TRACE_ROOT", ""))\noutput=os.environ.get("PROJECTMIND_TRACE_FILE")\nhits={}\ndef trace(frame,event,arg):\n    if event == "line":\n        path=os.path.realpath(frame.f_code.co_filename)\n        if root and path.startswith(root + os.sep): hits.setdefault(path, set()).add(frame.f_lineno)\n    return trace\ndef save():\n    if output:\n        with open(output,"w",encoding="utf-8") as f: json.dump({k:sorted(v) for k,v in hits.items()},f)\nsys.settrace(trace)\natexit.register(save)\n'''
+    (trace_dir / "sitecustomize.py").write_text(sitecustomize, encoding="utf-8")
+    env = {"PATH": os.environ.get("PATH", ""), "PYTHONDONTWRITEBYTECODE": "1", "PYTHONIOENCODING": "utf-8",
+           "PYTHONPATH": str(trace_dir) + os.pathsep + str(snapshot / "src") + os.pathsep + str(snapshot),
+           "PROJECTMIND_TRACE_ROOT": str(snapshot), "PROJECTMIND_TRACE_FILE": str(coverage_path)}
     executable = shutil.which("pytest")
     command = ([executable, "-q", f"--junitxml={junit}", "tests"] if executable else [sys.executable, "-m", "pytest", "-q", f"--junitxml={junit}", "tests"])
     try:
@@ -65,6 +73,12 @@ def _pytest(snapshot: Path, timeout: int) -> dict[str, Any]:
     if "No module named pytest" in proc.stderr:
         return {"status": "cannot_run", "reason": "pytest is not installed in the available Python environment; install pytest and retry", "cases": {}, "output": proc.stderr[-2000:]}
     cases: dict[str, str] = {}
+    coverage = {}
+    if coverage_path.exists():
+        try:
+            coverage = json.loads(coverage_path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            coverage = {}
     if junit.exists():
         try:
             root = ET.parse(junit).getroot()
@@ -74,7 +88,7 @@ def _pytest(snapshot: Path, timeout: int) -> dict[str, Any]:
         except ET.ParseError:
             pass
     status = "passed" if proc.returncode == 0 else ("no_tests" if proc.returncode == 5 else "failed")
-    return {"status": status, "exit_code": proc.returncode, "cases": cases, "output": (proc.stdout + proc.stderr)[-8000:]}
+    return {"status": status, "exit_code": proc.returncode, "cases": cases, "coverage": coverage, "output": (proc.stdout + proc.stderr)[-8000:]}
 
 
 def compare_tests(repo: Path, base: str, head: str, timeout: int = 120) -> dict[str, Any]:
@@ -89,6 +103,19 @@ def compare_tests(repo: Path, base: str, head: str, timeout: int = 120) -> dict[
         _copy_changed_tests(repo, after, before, base, head)
         base_run = _pytest(before, timeout)
         head_run = _pytest(after, timeout)
+        diff = run(["git", "diff", "--no-ext-diff", "--unified=0", f"{base}...{head}"], repo)
+        changed = changed_lines(diff.stdout) if diff.returncode == 0 else {}
+        all_changed = {(str(repo / name), line) for name, lines in changed.items() for line in lines}
+        hits = set()
+        for path, lines in head_run.get("coverage", {}).items():
+            try:
+                relative = Path(path).relative_to(after)
+            except ValueError:
+                continue
+            hits.update((str(repo / relative), line) for line in lines)
+        covered = all_changed & hits
+        coverage = {"changed": len(all_changed), "covered": len(covered), "ratio": (len(covered) / len(all_changed) if all_changed else None),
+                    "uncovered": [{"file": str(Path(name)), "line": line} for name, lines in changed.items() for line in sorted(lines) if (str(repo / name), line) not in hits]}
         before_cases, after_cases = base_run.get("cases", {}), head_run.get("cases", {})
         classifications = {}
         for name in sorted(set(before_cases) | set(after_cases)):
@@ -103,4 +130,4 @@ def compare_tests(repo: Path, base: str, head: str, timeout: int = 120) -> dict[
                 label = "unclassified"
             classifications[name] = {"before": old, "after": new, "classification": label}
         regressions = sorted(name for name, values in classifications.items() if values["before"] == "passed" and values["after"] != "passed")
-        return {"base": base_run, "head": head_run, "tests": classifications, "regressions": regressions}
+        return {"base": base_run, "head": head_run, "tests": classifications, "regressions": regressions, "coverage": coverage}
