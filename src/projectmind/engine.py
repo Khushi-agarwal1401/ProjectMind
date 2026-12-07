@@ -60,7 +60,7 @@ def changed_lines(diff: str, head_tree: Path | None = None) -> dict[str, set[int
             docstring_lines: set[int] = set()
             for node in ast.walk(tree):
                 body = getattr(node, "body", None)
-                if body and isinstance(body[0], ast.Expr) and isinstance(body[0].value, ast.Constant) and isinstance(body[0].value.value, str):
+                if isinstance(body, list) and body and isinstance(body[0], ast.Expr) and isinstance(body[0].value, ast.Constant) and isinstance(body[0].value.value, str):
                     docstring_lines.update(range(body[0].lineno, body[0].end_lineno + 1))
             changed.difference_update(docstring_lines)
     return {name: lines for name, lines in result.items() if lines}

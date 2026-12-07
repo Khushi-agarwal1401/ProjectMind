@@ -38,6 +38,15 @@ def run():
 """
             self.assertEqual(changed_lines(diff, root), {"a.py": {3, 5}})
 
+    def test_changed_line_docstring_scan_ignores_expression_bodies(self):
+        import tempfile
+        from pathlib import Path
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "a.py").write_text("def run():\n    transform = lambda value: value.attr\n    return transform(None)\n", encoding="utf-8")
+            diff = "--- a/a.py\n+++ b/a.py\n@@ -1,2 +1,3 @@\n def run():\n+    transform = lambda value: value.attr\n     return transform(None)\n"
+            self.assertEqual(changed_lines(diff, root), {"a.py": {2}})
+
     def test_test_classification(self):
         self.assertEqual(classify_test("passed", "passed"), "non_discriminating")
         self.assertEqual(classify_test("import_error", "passed"), "weak_discriminating")
