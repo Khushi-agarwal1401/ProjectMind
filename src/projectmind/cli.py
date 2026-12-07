@@ -19,6 +19,8 @@ from .intelligence import analyze_impact, convention_drift, duplicate_functions,
 from .review import evidence_backed, review_queue
 from .claims import analyze_claims, reliability_ledger
 from .probe import adversarial_probe
+from .diagnostics import create_debug_bundle, sqlite_backup
+from .spreadsheet import audit_sheet
 from .engine import ProjectMindError, canonical_json, gate, report_for, run, sha256
 from .explanations import CATALOG, explain
 from .verification import compare_tests
@@ -116,6 +118,15 @@ def _parser() -> argparse.ArgumentParser:
     probe.add_argument("--out", default=None)
     probe.add_argument("--yes", action="store_true", help="acknowledge that the probe may submit forms")
     probe.add_argument("--allow-remote", action="store_true")
+    debug = subs.add_parser("debug-bundle", help="write an opt-in, redacted, source-free diagnostic bundle")
+    debug.add_argument("--out", default=".projectmind/debug-bundle.zip")
+    backup = subs.add_parser("backup", help="copy the local database with SQLite's backup API")
+    backup.add_argument("--database", default=".projectmind/projectmind.sqlite3")
+    backup.add_argument("--out", required=True)
+    sheet = subs.add_parser("audit-sheet", help="audit a spreadsheet workbook")
+    sheet.add_argument("file")
+    sheet.add_argument("--source", default=None)
+    sheet.add_argument("--out", default=None)
     return parser
 
 
@@ -275,8 +286,17 @@ def main(argv: list[str] | None = None) -> int:
     root = Path.cwd()
     try:
         if args.command == "doctor":
+            def module_available(name):
+                from importlib.util import find_spec
+                try:
+                    return bool(find_spec(name))
+                except (ImportError, ValueError):
+                    return False
             tools = {"python": sys.version.split()[0], "git": shutil.which("git"), "pytest": shutil.which("pytest"),
-                     "coverage": shutil.which("coverage"), "node": shutil.which("node"), "chromium": next((shutil.which(x) for x in ("chromium", "chromium-browser", "google-chrome") if shutil.which(x)), None), "ollama": shutil.which("ollama")}
+                     "coverage": shutil.which("coverage"), "node": shutil.which("node"), "chromium": next((shutil.which(x) for x in ("chromium", "chromium-browser", "google-chrome") if shutil.which(x)), None), "ollama": shutil.which("ollama"),
+                     "fastapi": module_available("fastapi"), "playwright": module_available("playwright"),
+                     "tree_sitter": module_available("tree_sitter"), "openpyxl": module_available("openpyxl"),
+                     "mcp_sdk": module_available("mcp"), "stryker": shutil.which("stryker")}
             result = {"available": tools, "skipped": [f"{k}: unavailable; install {k} to enable related checks" for k, v in tools.items() if not v]}
             print(canonical_json(result), end="")
             return 0
@@ -464,6 +484,25 @@ def main(argv: list[str] | None = None) -> int:
             result["run_id"] = run_id
             destination.mkdir(parents=True, exist_ok=True)
             (destination / "probe.json").write_text(canonical_json(result), encoding="utf-8")
+            print(canonical_json(result), end="")
+            return 0
+        if args.command == "backup":
+            source = _repo_file(root, args.database, "Database")
+            destination = _repo_file(root, args.out, "Backup output")
+            result = sqlite_backup(source, destination)
+            print(canonical_json(result), end="")
+            return 0
+        if args.command == "debug-bundle":
+            destination = _repo_file(root, args.out, "Debug bundle output")
+            result = create_debug_bundle(root, destination)
+            print(canonical_json(result), end="")
+            return 0
+        if args.command == "audit-sheet":
+            try:
+                result = audit_sheet(_repo_file(root, args.file, "Spreadsheet"), _repo_file(root, args.source, "Source spreadsheet") if args.source else None)
+            except NotImplementedError as exc:
+                print(f"projectmind: {exc}", file=sys.stderr)
+                return 2
             print(canonical_json(result), end="")
             return 0
         if args.command == "claims":
