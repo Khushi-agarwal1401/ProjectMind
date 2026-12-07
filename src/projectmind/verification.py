@@ -132,11 +132,13 @@ def _copy_changed_tests(repo: Path, head_tree: Path, base_tree: Path, base: str,
             shutil.copy2(source, target)
 
 
-def _pytest(snapshot: Path, timeout: int, trace: bool = True, target: str | None = None) -> dict[str, Any]:
+def _pytest(snapshot: Path, timeout: int, trace: bool = True, target: str | list[str] | None = None) -> dict[str, Any]:
     if not (snapshot / "tests").exists():
         return {"status": "skipped", "reason": "repository has no tests directory", "cases": {}}
-    junit = snapshot / (".projectmind-junit.xml" if target is None else ".projectmind-junit-" + Path(target).stem + ".xml")
-    trace_dir = snapshot.parent / f".trace-{snapshot.name}-{Path(target).stem if target else 'all'}"
+    targets = [target] if isinstance(target, str) else list(target or ["tests"])
+    target_label = "-".join(Path(item).stem for item in targets) if target is not None else "all"
+    junit = snapshot / (".projectmind-junit.xml" if target is None else ".projectmind-junit-" + target_label + ".xml")
+    trace_dir = snapshot.parent / f".trace-{snapshot.name}-{target_label}"
     coverage_path = trace_dir / "coverage.json"
     if trace:
         trace_dir.mkdir(parents=True, exist_ok=True)
@@ -148,8 +150,7 @@ def _pytest(snapshot: Path, timeout: int, trace: bool = True, target: str | None
     if trace:
         env.update({"PROJECTMIND_TRACE_ROOT": str(snapshot), "PROJECTMIND_TRACE_FILE": str(coverage_path), "PYTEST_PLUGINS": "pm_trace_plugin"})
     executable = shutil.which("pytest")
-    test_target = target or "tests"
-    command = ([executable, "-q", f"--junitxml={junit}", test_target] if executable else [sys.executable, "-m", "pytest", "-q", f"--junitxml={junit}", test_target])
+    command = ([executable, "-q", f"--junitxml={junit}", *targets] if executable else [sys.executable, "-m", "pytest", "-q", f"--junitxml={junit}", *targets])
     try:
         proc = subprocess.run(command, cwd=snapshot, env=env, text=True, capture_output=True, timeout=timeout, check=False)
     except subprocess.TimeoutExpired:
@@ -297,7 +298,7 @@ def compare_tests(repo: Path, base: str, head: str, timeout: int = 120, max_muta
                     shutil.copytree(after, mutant_root, ignore=shutil.ignore_patterns(".projectmind-junit.xml", "__pycache__", ".pytest_cache"))
                     target = mutant_root / filename
                     target.write_text(mutated, encoding="utf-8")
-                    result = _pytest(mutant_root, min(timeout, 30), trace=False)
+                    result = _pytest(mutant_root, min(timeout, 30), trace=False, target=selected)
                 mutants.append({"file": filename, "line": candidate["line"], "operator": candidate["operator"],
                                 "status": "killed" if result["status"] != "passed" else "survived",
                                 "classification": "possibly equivalent" if result["status"] == "passed" else None})
