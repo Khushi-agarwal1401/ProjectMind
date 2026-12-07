@@ -11,6 +11,7 @@ from pathlib import Path
 from . import __version__
 from .contracts import completeness, edge_case_suggestions, load_contract, suggested_questions
 from .engine import ProjectMindError, canonical_json, report_for, run
+from .verification import compare_tests
 
 
 def _parser() -> argparse.ArgumentParser:
@@ -114,8 +115,17 @@ def main(argv: list[str] | None = None) -> int:
             report = report_for(diff_proc.stdout)
             report["base"] = args.base
             report["head"] = args.head
-            report["skipped_steps"] = [{"step": "tests, coverage, mutation and app checks", "reason": "not yet implemented in this build tier"}]
-            report["limits"].append("This build does not execute tests; no verification pass is claimed.")
+            test_evidence = compare_tests(root, args.base, args.head, args.timeout)
+            report["tests"] = test_evidence
+            if test_evidence["regressions"] or test_evidence["head"]["status"] == "failed":
+                report["trust_grade"] = "Broken"
+            report["gate"] = {"verdict": "BLOCK", "reasons": ["a regression or test failure exists"]} if report["trust_grade"] == "Broken" else report["gate"]
+            report["skipped_steps"] = [
+                {"step": "changed-line coverage", "reason": "coverage.py is not installed or V5 is not connected"},
+                {"step": "fault injection", "reason": "mutation candidates are generated but not executed"},
+                {"step": "behavior checks and browser evidence", "reason": "behavior-check runner is not implemented"},
+            ]
+            report["limits"].append("A passing test suite alone is not a verification pass; coverage and mutation evidence are missing.")
             target = root / args.out
             _write_report(target, report)
             if args.json:
