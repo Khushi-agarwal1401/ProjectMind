@@ -15,6 +15,7 @@ from pathlib import Path
 from . import __version__
 from .contracts import completeness, dump_contract, edge_case_suggestions, load_contract, suggested_questions, write_contract
 from .checks import check_lock_status, generate_checks, lock_checks
+from .intelligence import analyze_impact, convention_drift, duplicate_functions, scan_repository
 from .engine import ProjectMindError, canonical_json, gate, report_for, run, sha256
 from .explanations import CATALOG, explain
 from .verification import compare_tests
@@ -55,6 +56,12 @@ def _parser() -> argparse.ArgumentParser:
         command = subs.add_parser(name)
         command.add_argument("--file", default=".projectmind/contract.toml")
         command.add_argument("--json", action="store_true")
+        if name == "plan":
+            command.add_argument("--base", default="HEAD~1")
+            command.add_argument("--head", default="HEAD")
+    scan = subs.add_parser("scan", help="index local repository facts and conventions")
+    scan.add_argument("--json", action="store_true")
+    scan.add_argument("--pin", action="append", default=[], metavar="KEY=VALUE")
     checks = subs.add_parser("checks", help="generate and lock executable contract checks")
     chsub = checks.add_subparsers(dest="checks_action", required=True)
     for action in ("generate", "show", "lock"):
@@ -310,9 +317,36 @@ def main(argv: list[str] | None = None) -> int:
                 raise ProjectMindError(f"Could not create isolated worktree: {proc.stderr.strip()}. Check git worktree list and retry.")
             print(canonical_json({"contract_id": ident, "worktree": str(target), "status": "ready for an external implementation agent"}), end="")
             return 0
+        if args.command == "scan":
+            knowledge = scan_repository(root)
+            pins_path = root / ".projectmind" / "pins.json"
+            pins = json.loads(pins_path.read_text(encoding="utf-8")) if pins_path.exists() else []
+            for item in args.pin:
+                if "=" not in item or not item.split("=", 1)[0].strip():
+                    raise ProjectMindError("A pin must use KEY=VALUE. Example: response_envelope=data,error.")
+                key, value = item.split("=", 1)
+                pins.append({"key": key.strip(), "value": value.strip()})
+            if args.pin:
+                pins_path.write_text(canonical_json(pins), encoding="utf-8")
+            result = {"knowledge": str(root / ".projectmind" / "knowledge.json"), "file_count": len(knowledge["files"]),
+                      "module_count": len(knowledge["modules"]), "conventions": knowledge["conventions"],
+                      "pins": pins, "not_extracted": knowledge["not_extracted"]}
+            print(canonical_json(result), end="")
+            return 0
         if args.command in {"brief", "plan"}:
             data = load_contract(root / args.file)
             result = {"contract": data, "completeness": completeness(data), "required_evidence": [{"criterion": c.get("id"), "evidence": "one discriminating executable check"} for c in data.get("criteria", [])], "preserve_targets": data.get("preserve", [])}
+            if args.command == "plan":
+                knowledge = scan_repository(root)
+                diff = run(["git", "diff", "--no-ext-diff", "--unified=0", f"{args.base}...{args.head}"], root)
+                if diff.returncode:
+                    raise ProjectMindError(f"Cannot build impact plan from {args.base} to {args.head}: {diff.stderr.strip()}. Choose valid refs.")
+                changed = sorted(report_for(diff.stdout)["changed_lines"])
+                result["impact"] = analyze_impact(knowledge, changed)
+                result["conventions"] = {"profile": knowledge["conventions"], "drift": convention_drift(knowledge, changed)}
+                result["duplicates"] = duplicate_functions(root, changed)
+                result["plan_skeleton"] = {**result["impact"]["plan"], "criteria": [c.get("id") for c in data.get("criteria", [])],
+                                            "preserve_targets": data.get("preserve", [])}
             print(canonical_json(result), end="")
             return 0
         if args.command == "checks":
