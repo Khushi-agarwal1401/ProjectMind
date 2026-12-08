@@ -1,6 +1,9 @@
 name: ProjectMind Verify
-description: Run ProjectMind evidence checks and fail unless the configured merge gate passes.
+description: Run the pinned ProjectMind release from PyPI and enforce its evidence gate.
 inputs:
+  version:
+    description: Published ProjectMind version to install.
+    required: true
   base:
     description: Base commit SHA to compare.
     required: true
@@ -14,9 +17,15 @@ inputs:
 runs:
   using: composite
   steps:
+    - name: Set up Python
+      uses: actions/setup-python@v6
+      with:
+        python-version: '3.11'
     - name: Install ProjectMind
       shell: bash
-      run: python -m pip install .
+      env:
+        PROJECTMIND_VERSION: ${{ inputs.version }}
+      run: python -m pip install "projectmind==${PROJECTMIND_VERSION}"
     - name: Verify change
       shell: bash
       env:
