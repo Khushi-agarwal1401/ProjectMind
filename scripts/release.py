@@ -11,6 +11,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import tarfile
 import tomllib
 import venv
 from pathlib import Path
@@ -114,6 +115,29 @@ def smoke_zipapp(zipapp: Path) -> None:
             run([sys.executable, str(zipapp), *args], cwd=outside)
 
 
+def unpack_sdist(sdist: Path, destination: Path) -> Path:
+    destination.mkdir(parents=True, exist_ok=True)
+    with tarfile.open(sdist, "r:gz") as archive:
+        members = sorted(archive.getmembers(), key=lambda member: member.name)
+        for member in members:
+            relative = Path(member.name)
+            if relative.is_absolute() or ".." in relative.parts or not (member.isdir() or member.isfile()):
+                raise RuntimeError(f"unsafe sdist member: {member.name}")
+            target = destination / relative
+            if member.isdir():
+                target.mkdir(parents=True, exist_ok=True)
+                continue
+            source = archive.extractfile(member)
+            if source is None:
+                raise RuntimeError(f"cannot read sdist member: {member.name}")
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(source.read())
+    roots = [path for path in destination.iterdir() if path.is_dir()]
+    if len(roots) != 1:
+        raise RuntimeError("sdist must contain one top-level source directory")
+    return roots[0]
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--tag", help="expected release tag (defaults to vX.Y.Z from package version)")
@@ -149,8 +173,9 @@ def main(argv: list[str] | None = None) -> int:
             smoke_wheel(wheel, "wheel")
             # Rebuild the sdist into a wheel using the pinned backend, then install that
             # wheel in isolation; no source checkout is on the import path.
+            sdist_tree = unpack_sdist(sdist, Path(temporary) / "sdist-tree")
             sdist_wheel_dir = Path(temporary) / "sdist-wheel"
-            run([sys.executable, "-m", "build", "--no-isolation", "--wheel", "--outdir", str(sdist_wheel_dir), str(sdist)], cwd=Path(temporary))
+            run([sys.executable, "-m", "build", "--no-isolation", "--wheel", "--outdir", str(sdist_wheel_dir), str(sdist_tree)], cwd=Path(temporary))
             derived = next(sdist_wheel_dir.glob("*.whl"))
             smoke_wheel(derived, "sdist")
             smoke_zipapp(zip_path)
