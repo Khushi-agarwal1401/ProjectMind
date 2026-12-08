@@ -104,6 +104,10 @@ jobs:
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+          fetch-depth: 0
       - uses: actions/download-artifact@v6
         with:
           name: projectmind-cli-release-artifacts
