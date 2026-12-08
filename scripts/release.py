@@ -153,6 +153,11 @@ def main(argv: list[str] | None = None) -> int:
         run([sys.executable, "-m", "unittest", "discover", "-s", "tests"], cwd=ROOT)
 
         DIST.mkdir(exist_ok=True)
+        for name in ("SHA256SUMS", "projectmind.pyz", "install.sh", "uninstall.sh", "install.ps1", "uninstall.ps1"):
+            (DIST / name).unlink(missing_ok=True)
+        for pattern in ("projectmind-*.whl", "projectmind-*.tar.gz"):
+            for stale in DIST.glob(pattern):
+                stale.unlink()
         with tempfile.TemporaryDirectory(prefix="projectmind-release-") as temporary:
             stages = [Path(temporary) / "first", Path(temporary) / "second"]
             first_sdist, first_wheel = build_pair(stages[0])
@@ -169,6 +174,8 @@ def main(argv: list[str] | None = None) -> int:
             shutil.copy2(first_sdist, sdist)
             shutil.copy2(first_wheel, wheel)
             build_zipapp(wheel, zip_path)
+            for name in ("install.sh", "uninstall.sh", "install.ps1", "uninstall.ps1"):
+                shutil.copy2(ROOT / "scripts" / name, DIST / name)
 
             smoke_wheel(wheel, "wheel")
             # Rebuild the sdist into a wheel using the pinned backend, then install that
@@ -181,7 +188,7 @@ def main(argv: list[str] | None = None) -> int:
             smoke_zipapp(zip_path)
 
         checksum_file = DIST / "SHA256SUMS"
-        artifacts = sorted([path for path in DIST.iterdir() if path.suffix in {".whl", ".pyz"} or path.name.endswith(".tar.gz")])
+        artifacts = sorted([path for path in DIST.iterdir() if path.suffix in {".whl", ".pyz", ".sh", ".ps1"} or path.name.endswith(".tar.gz")])
         checksum_file.write_text("".join(f"{sha256(path)}  {path.name}\n" for path in artifacts), encoding="utf-8")
         print("Artifacts:")
         for path in [*artifacts, checksum_file]:

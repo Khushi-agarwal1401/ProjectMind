@@ -70,4 +70,4 @@ jobs:
       - name: Create release and attach all artifacts
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "$GITHUB_REF_NAME" dist/*.tar.gz dist/*.whl dist/*.pyz dist/SHA256SUMS --verify-tag --generate-notes
+        run: gh release create "$GITHUB_REF_NAME" dist/*.tar.gz dist/*.whl dist/*.pyz dist/*.sh dist/*.ps1 dist/SHA256SUMS --verify-tag --generate-notes

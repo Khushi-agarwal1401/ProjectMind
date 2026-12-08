@@ -4,15 +4,19 @@ ProjectMind checks whether a software change has evidence behind it. Coding agen
 
 ## Install
 
-### CLI
+ProjectMind needs Python 3.11 or newer. Once the package is published, install it with pipx:
 
 ```sh
-python -m pip install .
+pipx install projectmind
 projectmind --version
 projectmind doctor
 ```
 
-Python 3.11 or newer is required. Optional features use `python -m pip install '.[web]'` for the local UI/API, `python -m pip install '.[spreadsheet]'` for Excel auditing, and `python -m pip install '.[mcp]'` for the read-only MCP server. Browser replay also needs Playwright and Chromium; JavaScript and TypeScript analysis needs tree-sitter grammars, and JS mutation testing needs Stryker. `projectmind doctor` lists available tools and exact install commands for missing ones.
+On macOS, Homebrew Python may block global `pip install` under PEP 668; use pipx or Homebrew. Never bypass that protection. The Homebrew tap command is `brew tap YOURUSER/tap` followed by `brew install YOURUSER/tap/projectmind`; plain `brew install projectmind` requires Homebrew core and is not provided here. The tap repository is named `homebrew-tap`.
+
+The standalone `projectmind.pyz` runs with `python3 projectmind.pyz COMMAND`. Installer scripts are attached to each GitHub release: run `sh install.sh` on macOS/Linux or `powershell -ExecutionPolicy Bypass -File .\install.ps1` on Windows. Both use pipx when available; see [the installation guide](docs/install.md) for upgrades, removal, PATH setup, and limitations. PyPI and the Homebrew tap have not been published by this repository workflow yet.
+
+Optional extras: `projectmind[web]`, `[browser]`, `[sheets]`, `[js]`, and `[mcp]`; use `[all]` for all optional Python packages. Add one to pipx with `pipx inject projectmind 'projectmind[web]'` or install it in the active virtual environment with `python -m pip install 'projectmind[web]'`. `projectmind doctor` lists missing extras and exact install commands.
 
 ### Coding-agent skill
 
