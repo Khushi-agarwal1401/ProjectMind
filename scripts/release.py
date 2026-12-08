@@ -213,7 +213,7 @@ def main(argv: list[str] | None = None) -> int:
         print("  3. Test the release on TestPyPI and verify installation.")
         print(f"  4. Push the {tag} version tag after reviewing these artifacts.")
         print("  5. Copy the published sdist URL and matching SHA256 into the homebrew-tap Formula/projectmind.rb.")
-        print("  6. Create the GitHub release and attach the sdist, wheel, zipapp, and SHA256SUMS.")
+        print("  6. Create the GitHub release and attach the sdist, wheel, zipapp, installers, and SHA256SUMS.")
         return 0
     except (OSError, RuntimeError, subprocess.CalledProcessError, StopIteration) as exc:
         print(f"release: {exc}", file=sys.stderr)
