@@ -553,11 +553,11 @@ def main(argv: list[str] | None = None) -> int:
                      "mcp_sdk": module_available("mcp"), "stryker": shutil.which("stryker")}
             fixes = {"coverage": "python -m pip install coverage", "pytest": "python -m pip install pytest",
                      "fastapi": "python -m pip install 'projectmind[web]'", "uvicorn": "python -m pip install 'projectmind[web]'",
-                     "playwright": "python -m pip install playwright && python -m playwright install chromium",
-                     "chromium": "python -m playwright install chromium", "tree_sitter": "python -m pip install tree-sitter",
-                     "tree_sitter_javascript": "python -m pip install tree-sitter-javascript",
-                     "tree_sitter_typescript": "python -m pip install tree-sitter-typescript",
-                     "openpyxl": "python -m pip install 'projectmind[spreadsheet]'", "mcp_sdk": "python -m pip install 'projectmind[mcp]'",
+                     "playwright": "python -m pip install 'projectmind[browser]' && python -m playwright install chromium",
+                     "chromium": "python -m playwright install chromium", "tree_sitter": "python -m pip install 'projectmind[js]'",
+                     "tree_sitter_javascript": "python -m pip install 'projectmind[js]'",
+                     "tree_sitter_typescript": "python -m pip install 'projectmind[js]'",
+                     "openpyxl": "python -m pip install 'projectmind[sheets]'", "mcp_sdk": "python -m pip install 'projectmind[mcp]'",
                      "stryker": "npm install --save-dev @stryker-mutator/core @stryker-mutator/jest-runner"}
             if platform.system() == "Darwin":
                 fixes.update({"git": "brew install git", "node": "brew install node", "ollama": "Install Ollama from https://ollama.com/download"})
@@ -940,6 +940,10 @@ def main(argv: list[str] | None = None) -> int:
             run_id = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
             destination = _repo_file(root, args.out, "Probe output") if args.out else root / ".projectmind" / "probes" / run_id
             result = adversarial_probe(args.url, destination / "evidence", allow_remote=args.allow_remote, acknowledged=args.yes)
+            if result.get("status") == "skipped":
+                print("projectmind: browser probing needs the optional browser extra. Install with: python -m pip install 'projectmind[browser]' && python -m playwright install chromium", file=sys.stderr)
+                print(canonical_json(result), end="")
+                return 2
             result["run_id"] = run_id
             destination.mkdir(parents=True, exist_ok=True)
             (destination / "probe.json").write_text(canonical_json(result), encoding="utf-8")
@@ -958,6 +962,8 @@ def main(argv: list[str] | None = None) -> int:
             return 0
         if args.command == "audit-sheet":
             result = audit_sheet(_repo_file(root, args.file, "Spreadsheet"), _repo_file(root, args.source, "Source spreadsheet") if args.source else None)
+            if result.get("status") == "skipped":
+                result["reason"] = "Spreadsheet auditing needs the optional sheets extra; install with: python -m pip install 'projectmind[sheets]'"
             if args.out:
                 output = _repo_file(root, args.out, "Audit output")
                 if output.suffix.lower() == ".json":

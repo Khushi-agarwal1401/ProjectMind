@@ -15,6 +15,7 @@ from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 from threading import Lock
+from importlib.resources import files
 from typing import Any
 
 try:
@@ -58,12 +59,13 @@ class Store:
     def migrate(self):
         with self.connect() as db:
             db.execute("CREATE TABLE IF NOT EXISTS schema_migrations (version INTEGER PRIMARY KEY, applied_at TEXT NOT NULL)")
-            files = sorted((Path(__file__).parent / "migrations").glob("[0-9][0-9][0-9].sql"))
+            migrations = sorted((item for item in files("projectmind").joinpath("migrations").iterdir()
+                                if item.name[:3].isdigit() and item.name.endswith(".sql")), key=lambda item: item.name)
             current = db.execute("SELECT COALESCE(MAX(version),0) FROM schema_migrations").fetchone()[0]
-            latest = max((int(file.name.split(".", 1)[0]) for file in files), default=0)
+            latest = max((int(file.name.split(".", 1)[0]) for file in migrations), default=0)
             if current > latest:
                 raise RuntimeError(f"Database schema {current} is newer than this ProjectMind version supports ({latest}); upgrade ProjectMind.")
-            for file in files:
+            for file in migrations:
                 version = int(file.name.split(".", 1)[0])
                 if db.execute("SELECT 1 FROM schema_migrations WHERE version=?", (version,)).fetchone():
                     continue
@@ -517,7 +519,7 @@ def create_app(database: str | Path, *, local_mode: bool = True, requests_per_mi
 
     @app.get("/static/tokens.css", include_in_schema=False)
     def tokens_css():
-        css = Path(__file__).parent / "static" / "tokens.css"
+        css = files("projectmind").joinpath("static", "tokens.css")
         return Response(css.read_text(encoding="utf-8"), media_type="text/css")
 
     @app.get("/", include_in_schema=False)

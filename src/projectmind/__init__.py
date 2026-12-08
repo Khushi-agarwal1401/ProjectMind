@@ -1,4 +1,10 @@
 """ProjectMind deterministic change verification."""
 
-__version__ = "0.1.0"
+from importlib.metadata import PackageNotFoundError, version
+
+try:
+    __version__ = version("projectmind")
+except PackageNotFoundError:  # Source checkout and zipapp fallback.
+    from ._version import __version__
+
 REPORT_SCHEMA_VERSION = 1
