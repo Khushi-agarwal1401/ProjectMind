@@ -64,6 +64,11 @@ def build_pair(output: Path) -> tuple[Path, Path]:
     return sdists[0], wheels[0]
 
 
+def build_zipapp(wheel: Path, output: Path) -> Path:
+    run([sys.executable, str(ROOT / "scripts/build_zipapp.py"), "--wheel", str(wheel), "--out", str(output)], cwd=ROOT)
+    return output
+
+
 def verify_wheel(wheel: Path) -> list[str]:
     expected = {"projectmind/__init__.py", "projectmind/cli.py", "projectmind/__main__.py",
                 "projectmind/assets/SKILL.md", "projectmind/migrations/001.sql",
@@ -128,7 +133,6 @@ def main(argv: list[str] | None = None) -> int:
             stages = [Path(temporary) / "first", Path(temporary) / "second"]
             first_sdist, first_wheel = build_pair(stages[0])
             second_sdist, second_wheel = build_pair(stages[1])
-            from scripts.build_zipapp import build as build_zipapp
             first_zipapp = build_zipapp(first_wheel, stages[0] / "projectmind.pyz")
             second_zipapp = build_zipapp(second_wheel, stages[1] / "projectmind.pyz")
             print("Reproducibility (same environment, two builds):")
