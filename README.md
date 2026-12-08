@@ -49,7 +49,7 @@ flowchart LR
 
 ## Installation
 
-> **Note:** `docs/install.md` and the current repository state indicate that `projectmind-cli` has not yet been confirmed published on PyPI or a Homebrew tap. For local development and testing, install from the source checkout.
+> **Note:** `projectmind-cli` 0.1.0 is published on PyPI and was verified from a clean virtual environment. A Homebrew tap is not published yet.
 
 ### From Source (Local Development)
 
@@ -76,13 +76,13 @@ python -m pip install '.[mcp]'      # Read-only stdio MCP server
 python -m pip install '.[all]'      # All optional extras
 ```
 
-### Intended Release Channels (Post-Publication)
+### Install from PyPI or Release Assets
 
 | Channel | Command | Notes |
 | --- | --- | --- |
 | `pipx` | `pipx install projectmind-cli` | Recommended for CLI isolation; inject extras via `pipx inject projectmind-cli 'projectmind-cli[web]'` |
 | `venv` + `pip` | `python -m pip install projectmind-cli` | Avoid global `pip install` on PEP 668 / Homebrew Python environments |
-| Zipapp | `python3 projectmind.pyz COMMAND` | Built locally or downloaded from GitHub Releases |
+| Zipapp | `python3 projectmind.pyz COMMAND` | Download `projectmind.pyz` from the `v0.1.0` GitHub release, or build locally |
 | Install scripts | `sh scripts/install.sh` / `powershell -ExecutionPolicy Bypass -File .\scripts\install.ps1` | Supports `--dry-run` / `-DryRun`; uninstall scripts also provided in `scripts/` |
 
 See [`docs/install.md`](docs/install.md) for platform notes, zipapp PATH setup, and troubleshooting.
@@ -320,7 +320,7 @@ python scripts/release.py --dry-run
 ## Information Needed
 
 - **License resolution:** The repository contains an MIT [`LICENSE`](LICENSE) file (`Copyright (c) 2026 ProjectMind contributors`) and `license = "MIT"` in [`pyproject.toml`](pyproject.toml), while the existing [`README.md`](README.md) states `License: not yet chosen` and flags this inconsistency for maintainer resolution prior to release.
-- **PyPI / GitHub Release availability:** Confirm whether `projectmind-cli` has been registered and published on TestPyPI/PyPI and whether the `v0.1.0` tag/release is live.
+- **PyPI / GitHub Release availability:** `projectmind-cli` 0.1.0 is published on TestPyPI and PyPI, and the `v0.1.0` tag/release is live.
 - **Homebrew tap repository:** [`docs/install.md`](docs/install.md) uses placeholder `YOURUSER/homebrew-tap`; confirm the actual tap repository owner/URL once created.
 - **`.env.example`:** No environment template file exists in the repository; the environment variable table above was derived from `src/` source inspection.
 - **Public documentation / demo URL:** No external homepage or live demo URL is present in the repository.

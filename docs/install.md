@@ -1,12 +1,12 @@
 # Install ProjectMind
 
-ProjectMind needs Python 3.11 or newer. The PyPI distribution is named `projectmind-cli`; the command it installs is `projectmind`. The PyPI and Homebrew channels below are ready for use after a maintainer publishes the first release.
+ProjectMind needs Python 3.11 or newer. The PyPI distribution is named `projectmind-cli`; the command it installs is `projectmind`. Version 0.1.0 is published on PyPI and TestPyPI. A Homebrew tap is not published yet.
 
 ## Install channels
 
 | Channel | Install | Requirements |
 | --- | --- | --- |
-| pipx | `pipx install projectmind-cli` | Python 3.11+; published PyPI package; pipx on PATH |
+| pipx | `pipx install projectmind-cli` | Python 3.11+; `projectmind-cli` 0.1.0+ from PyPI; pipx on PATH |
 | Homebrew tap | `brew tap YOURUSER/tap` then `brew install YOURUSER/tap/projectmind` | macOS or Linux; maintainer-created `YOURUSER/homebrew-tap` with `Formula/projectmind.rb` |
 | zipapp | `python3 projectmind.pyz COMMAND` | Python 3.11+; download `projectmind.pyz` from the release assets |
 | Installer scripts | `sh install.sh` or `powershell -ExecutionPolicy Bypass -File .\install.ps1` | Download the matching installer asset from a GitHub Release; Python 3.11+ |
@@ -78,15 +78,15 @@ ProjectMind runs tests and app commands from the audited project and may execute
 
 | Platform/runtime | What was tested here |
 | --- | --- |
-| macOS, Python 3.14.6 | Wheel and sdist-derived wheel installed in fresh venvs; zipapp ran outside the checkout; installer shell dry run; Ruby/Homebrew formula style check. pipx and Homebrew installation were not run. |
+| macOS, Python 3.14.6 | `projectmind-cli` 0.1.0 installed from PyPI in a fresh venv; wheel and sdist-derived wheel installed in fresh venvs; zipapp ran outside the checkout; installer shell dry run; Ruby/Homebrew formula style check. pipx and Homebrew installation were not run. |
 | Linux | Not tested here; configured in CI only. |
 | Windows | Not tested here; PowerShell is unavailable in this environment; configured in CI only. |
 | Python 3.11 and 3.15 | CI matrix configured, not run here. |
 
 ## Maintainer release checklist
 
-1. Confirm the PyPI name using `python scripts/check_name.py projectmind-cli`.
-2. Register the PyPI and TestPyPI pending publishers for project `projectmind-cli`, repository `Khushi-agarwal1401/ProjectMind`, workflow `.github/workflows/release.yml`, using the `pypi` and `testpypi` environments.
+1. Confirm `src/projectmind/_version.py` matches the intended `vX.Y.Z` tag.
+2. Trusted publishers are registered for `projectmind-cli`, repository `Khushi-agarwal1401/ProjectMind`, workflow `.github/workflows/release.yml`, using the `pypi` and `testpypi` environments. Update them if the repository, workflow path, or environment names change.
 3. Push a `vX.Y.Z` tag. The release workflow publishes to TestPyPI first, then PyPI, and checks the install from the generated artifacts before publishing.
 4. Test installation from TestPyPI on a clean environment before relying on the PyPI channel.
 5. Create the `YOURUSER/homebrew-tap` repository. Generate a formula using the real `--version`, PyPI `--url`, `--sha256`, `--python-formula`, and `--homepage` arguments, then place it at `homebrew-tap/Formula/projectmind.rb`.
