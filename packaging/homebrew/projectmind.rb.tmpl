@@ -1,0 +1,19 @@
+class Projectmind < Formula
+  include Language::Python::Virtualenv
+
+  desc "Deterministic evidence checks for software changes"
+  homepage "__HOMEPAGE__"
+  url "__SDIST_URL__"
+  sha256 "__SHA256__"
+  license "MIT"
+
+  depends_on "__PYTHON_FORMULA__"
+
+  def install
+    virtualenv_install_with_resources
+  end
+
+  test do
+    assert_match "__VERSION__", shell_output("#{bin}/projectmind --version")
+  end
+end
