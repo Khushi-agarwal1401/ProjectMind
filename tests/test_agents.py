@@ -130,8 +130,9 @@ class AgentLayerTests(unittest.TestCase):
                 os.chdir(root)
                 out = io.StringIO()
                 with contextlib.redirect_stdout(out):
-                    code = main(["loop", "--adapter", "command", "--yes", "--iterations", "1", "--agent", "fixture",
-                                 "--command", json.dumps([sys.executable, "-c", "from pathlib import Path; Path('src/value.py').write_text('VALUE = 2\\n')"])] )
+                    with mock.patch.dict(os.environ, {"PROJECTMIND_CONFIG_DIR": str(root / "user-config")}):
+                        code = main(["loop", "--adapter", "command", "--yes", "--iterations", "1", "--agent", "fixture",
+                                     "--command", json.dumps([sys.executable, "-c", "from pathlib import Path; Path('src/value.py').write_text('VALUE = 2\\n')"])] )
                 record = json.loads(out.getvalue())
                 self.assertEqual(code, 0)
                 self.assertEqual(record["iterations"][0]["gate"], "REVIEW")

@@ -7,6 +7,7 @@ import json
 import os
 import subprocess
 import shutil
+from unittest.mock import patch
 
 from projectmind.cli import main
 from projectmind.integrity import SECURITY_RULES, analyze_integrity, path_is_allowed, test_weakening as detect_test_weakening
@@ -136,7 +137,8 @@ diff --git a/pyproject.toml b/pyproject.toml
             try:
                 os.chdir(repo)
                 with contextlib.redirect_stdout(io.StringIO()):
-                    code = main(["verify", "--base", "HEAD~1", "--head", "HEAD", "--yes", "--max-mutants", "2", "--out", str(repo / "report")])
+                    with patch.dict(os.environ, {"PROJECTMIND_CONFIG_DIR": str(repo / "user-config")}):
+                        code = main(["verify", "--base", "HEAD~1", "--head", "HEAD", "--yes", "--max-mutants", "2", "--out", str(repo / "report")])
             finally:
                 os.chdir(previous)
             report = json.loads((repo / "report" / "report.json").read_text(encoding="utf-8"))

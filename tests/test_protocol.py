@@ -7,6 +7,7 @@ import subprocess
 import tempfile
 import tomllib
 import unittest
+from unittest.mock import patch
 from pathlib import Path
 
 from projectmind.cli import main
@@ -94,7 +95,8 @@ class ProtocolTests(unittest.TestCase):
                 self.assertTrue(generated["checks"][0]["valid"])
                 code, _ = self._call(["checks", "lock", "--json"])
                 self.assertEqual(code, 0)
-                code, report = self._call(["verify", "--base", "HEAD~1", "--head", "HEAD", "--yes", "--max-mutants", "0", "--json"])
+                with patch.dict(os.environ, {"PROJECTMIND_CONFIG_DIR": str(repo / "user-config")}):
+                    code, report = self._call(["verify", "--base", "HEAD~1", "--head", "HEAD", "--yes", "--max-mutants", "0", "--json"])
                 self.assertEqual(code, 0)
                 self.assertEqual(report["behavior_results"]["criteria"]["AC-1"]["classification"], "discriminating")
                 self.assertEqual(report["criteria"]["AC-1"]["status"], "proven")
@@ -131,7 +133,8 @@ class ProtocolTests(unittest.TestCase):
                 os.chdir(repo)
                 code, _ = self._call(["contract", "approve", "--json"])
                 self.assertEqual(code, 0)
-                code, report = self._call(["verify", "--base", "HEAD~1", "--head", "HEAD", "--yes", "--max-mutants", "30", "--json"])
+                with patch.dict(os.environ, {"PROJECTMIND_CONFIG_DIR": str(repo / "user-config")}):
+                    code, report = self._call(["verify", "--base", "HEAD~1", "--head", "HEAD", "--yes", "--max-mutants", "30", "--json"])
                 self.assertEqual(code, 0)
                 self.assertEqual(report["trust_grade"], "High")
                 self.assertEqual(report["gate"]["verdict"], "PASS")

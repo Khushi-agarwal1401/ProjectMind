@@ -9,7 +9,7 @@ Use ProjectMind to check whether a software change is supported by evidence. It 
 
 ## Workflow
 
-1. Check availability with `projectmind doctor`. If the CLI is not installed, install it from the ProjectMind repository with `python -m pip install .`.
+1. Check availability with `projectmind doctor`. Install the published CLI with `pipx install projectmind`, or use an isolated virtual environment with `python3 -m venv .venv` followed by `python -m pip install projectmind`. The public package is not yet available; these commands are not tested against a release.
 2. In the repository being evaluated, run `projectmind init` if it has no ProjectMind state, then run `projectmind quickstart`.
 3. Review and complete `.projectmind/contract.toml`. Define the change's purpose, allowed paths, observable criteria, behavior to preserve, and open questions. Treat generated contracts as drafts, not approvals.
 4. Use `projectmind contract check` to check the contract. Consult `projectmind --help` for the available approval and verification commands.

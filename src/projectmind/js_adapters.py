@@ -26,7 +26,7 @@ def tree_sitter_facts(path: str, source: str) -> dict:
             import tree_sitter_javascript as grammar
             capsule = grammar.language()
     except ImportError as exc:
-        raise AdapterUnavailable("optional JS/TS parser dependencies are missing; install with: python -m pip install 'projectmind[js]'") from exc
+        raise AdapterUnavailable("tree-sitter JS/TS parser dependencies are missing; install with: python -m pip install 'projectmind[js]'") from exc
     try:
         language = Language(capsule)
         try:

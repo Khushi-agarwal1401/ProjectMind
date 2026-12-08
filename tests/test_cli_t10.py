@@ -7,6 +7,7 @@ import tempfile
 import unittest
 import zipfile
 from pathlib import Path
+from unittest.mock import patch
 
 from projectmind.cli import _apply_acceptances, _flag_id, _parser, main
 from projectmind.engine import gate
@@ -94,13 +95,48 @@ class T10CommandTests(unittest.TestCase):
             (root / "src" / "value.py").write_text("VALUE = 2\n")
             subprocess.run(["git", "add", "."], cwd=root, check=True)
             subprocess.run(["git", "commit", "-qm", "change value"], cwd=root, check=True)
-            code, output = self.invoke(root, ["quickstart", "--yes", "--json"])
+            config = root / "user-config"
+            with patch.dict(os.environ, {"PROJECTMIND_CONFIG_DIR": str(config)}):
+                code, output = self.invoke(root, ["quickstart", "--yes", "--json"])
             self.assertEqual(code, 0, output)
             result = json.loads(output)
             self.assertEqual(result["changed_paths"], ["src/value.py"])
             self.assertFalse(result["verification"]["options"]["browser"])
             self.assertTrue((root / ".projectmind/contract.toml").is_file())
-            self.assertTrue((root / ".projectmind/trusted").is_file())
+            self.assertFalse((root / ".projectmind/trusted").exists())
+            self.assertEqual(len(list((config / "trust").glob("*.json"))), 1)
+
+    def test_repository_cannot_pretrust_itself_with_shipped_trust_file(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "repo"
+            root.mkdir()
+            (root / ".projectmind").mkdir()
+            (root / ".projectmind" / "trusted").write_text("acknowledged\n", encoding="utf-8")
+            (root / "tracked.txt").write_text("one\n", encoding="utf-8")
+            commands = (["git", "init", "-q"], ["git", "config", "user.email", "trust@example.invalid"],
+                        ["git", "config", "user.name", "Trust Test"], ["git", "add", "."], ["git", "commit", "-qm", "shipped trust file"])
+            for command in commands:
+                subprocess.run(command, cwd=root, check=True, capture_output=True)
+            (root / "tracked.txt").write_text("two\n", encoding="utf-8")
+            subprocess.run(["git", "add", "tracked.txt"], cwd=root, check=True, capture_output=True)
+            subprocess.run(["git", "commit", "-qm", "change tracked file"], cwd=root, check=True)
+            config = Path(tmp) / "user-config"
+            with patch.dict(os.environ, {"PROJECTMIND_CONFIG_DIR": str(config)}):
+                warning = io.StringIO()
+                with contextlib.redirect_stderr(warning):
+                    code, _ = self.invoke(root, ["verify", "--base", "HEAD~1", "--head", "HEAD"], stdin="n\n")
+                self.assertEqual(code, 2)
+                self.assertIn("ignoring the repository trust file", warning.getvalue())
+                self.assertEqual(list((config / "trust").glob("*.json")) if (config / "trust").exists() else [], [])
+
+    def test_init_adds_state_paths_to_gitignore(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / ".gitignore").write_text("build/\n", encoding="utf-8")
+            code, _ = self.invoke(root, ["init"])
+            self.assertEqual(code, 0)
+            ignored = (root / ".gitignore").read_text(encoding="utf-8").splitlines()
+            self.assertTrue({".projectmind/trusted", ".projectmind/runs/", ".projectmind/evidence/"}.issubset(ignored))
 
     def test_trust_prompt_decline_does_not_store_acknowledgment(self):
         with tempfile.TemporaryDirectory() as tmp:

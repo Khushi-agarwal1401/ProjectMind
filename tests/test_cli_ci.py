@@ -4,6 +4,7 @@ import os
 import subprocess
 import tempfile
 import unittest
+from unittest.mock import patch
 from pathlib import Path
 
 from projectmind.cli import main
@@ -23,7 +24,8 @@ class CiCommandTests(unittest.TestCase):
                 os.chdir(repo)
                 output = io.StringIO()
                 with contextlib.redirect_stdout(output):
-                    code = main(["ci", "--base", "HEAD", "--head", "HEAD", "--max-mutants", "0"])
+                    with patch.dict(os.environ, {"PROJECTMIND_CONFIG_DIR": str(repo / "user-config")}):
+                        code = main(["ci", "--base", "HEAD", "--head", "HEAD", "--max-mutants", "0"])
                 self.assertEqual(code, 1)
                 self.assertFalse(__import__("json").loads(output.getvalue())["passed"])
             finally:

@@ -30,6 +30,7 @@ from .engine import ProjectMindError, canonical_json, changed_lines, gate, grade
 from .explanations import CATALOG, explain
 from .verification import compare_behavior_checks, compare_tests, replay_contract_pages
 from .installation import installation_info
+from .trust import is_trusted, record_trust, repository_root
 
 
 def _parser() -> argparse.ArgumentParser:
@@ -109,7 +110,8 @@ def _parser() -> argparse.ArgumentParser:
     verify.add_argument("--agent", default="manual")
     verify.add_argument("--claims-file", default=None)
     demo = subs.add_parser("demo", help="run a deterministic offline example")
-    demo.add_argument("name", choices=("weak", "strong", "drift"))
+    demo.add_argument("name", nargs="?", choices=("weak", "strong", "drift"))
+    demo.add_argument("--scenario", choices=("weak", "strong", "drift"))
     demo.add_argument("--json", action="store_true")
     quick = subs.add_parser("quickstart", help="create a starter contract and inspect the latest diff")
     quick.add_argument("--json", action="store_true")
@@ -537,6 +539,10 @@ def price_string(amount):
 
 def main(argv: list[str] | None = None) -> int:
     args = _parser().parse_args(argv)
+    if args.command == "demo":
+        args.name = args.scenario or args.name
+        if args.name is None:
+            _parser().error("demo requires a scenario: weak, strong, or drift")
     root = Path.cwd()
     try:
         if args.command == "doctor":
@@ -700,6 +706,14 @@ def main(argv: list[str] | None = None) -> int:
             return 0
         if args.command == "init":
             (root / ".projectmind" / "runs").mkdir(parents=True, exist_ok=True)
+            gitignore = root / ".gitignore"
+            existing = gitignore.read_text(encoding="utf-8") if gitignore.exists() else ""
+            ignored = {".projectmind/trusted", ".projectmind/runs/", ".projectmind/evidence/"}
+            lines = existing.splitlines()
+            missing = sorted(ignored.difference(lines))
+            if missing:
+                prefix = existing if not existing or existing.endswith("\n") else existing + "\n"
+                gitignore.write_text(prefix + "".join(f"{line}\n" for line in missing), encoding="utf-8")
             result = {"state": ".projectmind", "schema_version": 1}
             print(canonical_json(result) if args.json else "Created .projectmind local state.")
             return 0
@@ -1081,14 +1095,15 @@ def main(argv: list[str] | None = None) -> int:
             print(canonical_json(record), end="")
             return 0
         if args.command == "verify":
-            trusted = root / ".projectmind" / "trusted"
-            if not args.yes and not trusted.exists():
+            legacy_trust = repository_root(root) / ".projectmind" / "trusted"
+            if legacy_trust.exists():
+                print("Warning: ignoring the repository trust file at .projectmind/trusted; repository files cannot pre-authorize code execution.", file=sys.stderr)
+            if not args.yes and not is_trusted(root):
                 print("ProjectMind may execute this repository's tests, app and modified copies of its code. It is not a sandbox. Continue? [y/N] ", end="", file=sys.stderr, flush=True)
                 if sys.stdin.readline().strip().lower() not in {"y", "yes"}:
                     print("Stopped. Run again with --yes in CI or confirm interactively.", file=sys.stderr)
                     return 2
-            trusted.parent.mkdir(parents=True, exist_ok=True)
-            trusted.write_text("acknowledged\n", encoding="utf-8")
+            record_trust(root)
             diff_proc = run(["git", "diff", "--no-ext-diff", "--unified=0", f"{args.base}...{args.head}"], root, args.timeout)
             if diff_proc.returncode:
                 raise ProjectMindError(f"Cannot compare {args.base} to {args.head}: {diff_proc.stderr.strip() or 'git diff failed'}. Choose valid refs and inspect projectmind debug-bundle.")
