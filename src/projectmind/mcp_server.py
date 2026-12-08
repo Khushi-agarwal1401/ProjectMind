@@ -61,7 +61,7 @@ def create_server(root: Path):
     try:
         from mcp.server.fastmcp import FastMCP
     except ImportError as exc:
-        raise RuntimeError("MCP server needs the official Python MCP SDK; install projectmind[mcp] and retry.") from exc
+        raise RuntimeError("MCP server needs the official Python MCP SDK; install with: python -m pip install 'projectmind[mcp]'.") from exc
     server = FastMCP("ProjectMind")
     for name, handler in read_tools(root).items():
         server.tool(name=name, description=f"Read-only ProjectMind {name.replace('_', ' ')}")(handler)

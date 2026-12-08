@@ -27,7 +27,7 @@ def execute_steps(steps: list[dict], base_url: str = "", allowed_env: list[str] 
             try:
                 from playwright.sync_api import sync_playwright
             except ImportError:
-                raise unittest.SkipTest("skipped: browser checks require Playwright and a Chromium installation")
+                raise unittest.SkipTest("skipped: browser checks require Playwright and Chromium; install with: python -m pip install 'projectmind[browser]' && python -m playwright install chromium")
             _execute_browser(steps, base_url, env, sync_playwright)
             return
         if command == "run":

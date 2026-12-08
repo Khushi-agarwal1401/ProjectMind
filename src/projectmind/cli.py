@@ -29,6 +29,7 @@ from .spreadsheet import audit_sheet
 from .engine import ProjectMindError, canonical_json, changed_lines, gate, grade_evidence, report_for, run, sha256
 from .explanations import CATALOG, explain
 from .verification import compare_behavior_checks, compare_tests, replay_contract_pages
+from .installation import installation_info
 
 
 def _parser() -> argparse.ArgumentParser:
@@ -545,8 +546,17 @@ def main(argv: list[str] | None = None) -> int:
                     return bool(find_spec(name))
                 except (ImportError, ValueError):
                     return False
+            chromium = next((shutil.which(x) for x in ("chromium", "chromium-browser", "google-chrome") if shutil.which(x)), None)
+            if chromium is None and module_available("playwright"):
+                try:
+                    from playwright.sync_api import sync_playwright
+                    with sync_playwright() as runtime:
+                        browser_path = Path(runtime.chromium.executable_path)
+                    chromium = str(browser_path) if browser_path.is_file() else None
+                except Exception:
+                    chromium = None
             tools = {"python": sys.version.split()[0], "git": shutil.which("git"), "pytest": shutil.which("pytest"),
-                     "coverage": shutil.which("coverage"), "node": shutil.which("node"), "chromium": next((shutil.which(x) for x in ("chromium", "chromium-browser", "google-chrome") if shutil.which(x)), None), "ollama": shutil.which("ollama"),
+                     "coverage": shutil.which("coverage"), "node": shutil.which("node"), "chromium": chromium, "ollama": shutil.which("ollama"),
                      "fastapi": module_available("fastapi"), "uvicorn": module_available("uvicorn"), "playwright": module_available("playwright"),
                      "tree_sitter": module_available("tree_sitter"), "tree_sitter_javascript": module_available("tree_sitter_javascript"),
                      "tree_sitter_typescript": module_available("tree_sitter_typescript"), "openpyxl": module_available("openpyxl"),
@@ -567,7 +577,20 @@ def main(argv: list[str] | None = None) -> int:
                 fixes.update({"git": "winget install Git.Git", "node": "winget install OpenJS.NodeJS.LTS", "ollama": "Install Ollama from https://ollama.com/download"})
             skipped = [{"tool": key, "reason": "not found", "fix": fixes.get(key, "Install the corresponding optional tool for this repository.")}
                        for key, value in tools.items() if not value]
-            result = {"available": tools, "skipped": skipped}
+            extras = {"web": tools["fastapi"] and tools["uvicorn"],
+                      "browser": tools["playwright"] and bool(tools["chromium"]), "sheets": tools["openpyxl"],
+                      "js": tools["tree_sitter"] and tools["tree_sitter_javascript"] and tools["tree_sitter_typescript"],
+                      "mcp": tools["mcp_sdk"]}
+            extra_fixes = {"web": "python -m pip install 'projectmind[web]'",
+                           "browser": "python -m pip install 'projectmind[browser]' && python -m playwright install chromium",
+                           "sheets": "python -m pip install 'projectmind[sheets]'",
+                           "js": "python -m pip install 'projectmind[js]'",
+                           "mcp": "python -m pip install 'projectmind[mcp]'"}
+            missing_extras = [{"extra": name, "install": extra_fixes[name]} for name, present in extras.items() if not present]
+            result = {"available": tools, "skipped": skipped, "installation": installation_info(),
+                      "optional_extras": {"available": [name for name, present in extras.items() if present],
+                                           "missing": missing_extras,
+                                           "install_all": "python -m pip install 'projectmind[all]'"}}
             print(canonical_json(result), end="")
             return 0
         if args.command == "mcp":
@@ -932,8 +955,11 @@ def main(argv: list[str] | None = None) -> int:
             try:
                 import uvicorn
                 from .web import create_app
-            except ImportError as exc:
-                raise ProjectMindError("The local API needs FastAPI and Uvicorn. Install projectmind[web] and retry.") from exc
+            except (ImportError, RuntimeError) as exc:
+                message = str(exc)
+                if "projectmind[web]" not in message:
+                    message = "The local API needs FastAPI and Uvicorn. Install with: python -m pip install 'projectmind[web]'."
+                raise ProjectMindError(message) from exc
             uvicorn.run(create_app(root / args.database, local_mode=not args.team_mode), host=args.host, port=args.port, log_level="info")
             return 0
         if args.command == "probe":

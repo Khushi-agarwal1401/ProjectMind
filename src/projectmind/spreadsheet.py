@@ -57,7 +57,7 @@ def audit_sheet(path: Path, source: Path | None = None) -> dict[str, Any]:
         from openpyxl.formula.translate import Translator
         from openpyxl.utils.cell import range_boundaries
     except ImportError:
-        return {"status": "skipped", "grade": "Unverified", "reason": "skipped: spreadsheet auditing needs openpyxl; install projectmind[spreadsheet]",
+        return {"status": "skipped", "grade": "Unverified", "reason": "skipped: spreadsheet auditing needs openpyxl; install with: python -m pip install 'projectmind[sheets]'",
                 "findings": [], "limits": ["Workbook contents were not read because openpyxl is unavailable."], "explanations": {"Unverified": explain("unverified")}}
     try:
         workbook = openpyxl.load_workbook(path, data_only=False, read_only=False, keep_links=True)
