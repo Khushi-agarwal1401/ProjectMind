@@ -102,13 +102,27 @@ def smoke_wheel(wheel: Path, name: str) -> None:
         venv.EnvBuilder(with_pip=True).create(environment)
         python = venv_python(environment)
         run([str(python), "-m", "pip", "install", "--no-deps", str(wheel)], cwd=outside)
-        run([str(python), "-m", "projectmind", "--version"], cwd=outside)
-        run([str(python), "-m", "projectmind", "doctor"], cwd=outside)
+        executable = environment / ("Scripts/projectmind.exe" if os.name == "nt" else "bin/projectmind")
+        run([str(executable), "--version"], cwd=outside)
+        run([str(executable), "doctor"], cwd=outside)
         # The existing CLI accepts the demo scenario as a positional name.
-        run([str(python), "-m", "projectmind", "demo", "strong"], cwd=outside)
+        run([str(executable), "demo", "strong"], cwd=outside)
+        run([str(python), "-m", "projectmind", "--version"], cwd=outside)
+        location = subprocess.run([str(python), "-c", "import pathlib, projectmind; print(pathlib.Path(projectmind.__file__).resolve())"],
+                                 cwd=outside, check=True, capture_output=True, text=True).stdout.strip()
+        if location.startswith(str(ROOT.resolve())):
+            raise RuntimeError(f"{name} import came from the source checkout: {location}")
+        print(f"  {name} import resolved outside checkout: {location}")
 
 
 def smoke_zipapp(zipapp: Path) -> None:
+    expected_data = {"projectmind/assets/SKILL.md", "projectmind/migrations/001.sql",
+                     "projectmind/migrations/002.sql", "projectmind/static/tokens.css"}
+    with ZipFile(zipapp) as archive:
+        missing = sorted(expected_data.difference(archive.namelist()))
+    if missing:
+        raise RuntimeError("zipapp is missing runtime data: " + ", ".join(missing))
+    print("Zipapp runtime data verified: " + ", ".join(sorted(expected_data)))
     with tempfile.TemporaryDirectory(prefix="projectmind-zipapp-") as temporary:
         outside = Path(temporary)
         for args in (("--version",), ("doctor",), ("demo", "strong")):
