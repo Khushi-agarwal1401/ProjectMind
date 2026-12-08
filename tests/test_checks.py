@@ -1,6 +1,7 @@
-import tempfile
-import subprocess
 import socket
+import subprocess
+import sys
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -69,13 +70,22 @@ class BehaviorCheckTests(unittest.TestCase):
             repo = Path(tmp)
             (repo / "marker.txt").write_text("old\n", encoding="utf-8")
             (repo / "server.py").write_text("""from http.server import BaseHTTPRequestHandler, HTTPServer
-import json, sys
+import json, socketserver, sys
+class LocalHTTPServer(HTTPServer):
+ def server_bind(self):
+  socketserver.TCPServer.server_bind(self)
+  self.server_name = '127.0.0.1'
+  self.server_port = self.server_address[1]
 class Handler(BaseHTTPRequestHandler):
+ def log_message(self, format, *args):
+  pass
  def do_GET(self):
   if self.path == '/ready': self.send_response(200); self.end_headers(); return
+  with open('marker.txt', encoding='utf-8') as handle:
+   value = handle.read().strip()
   self.send_response(200); self.send_header('Content-Type','application/json'); self.end_headers()
-  self.wfile.write(json.dumps({'value': open('marker.txt').read().strip()}).encode())
-HTTPServer(('127.0.0.1', int(sys.argv[1])), Handler).serve_forever()
+  self.wfile.write(json.dumps({'value': value}).encode())
+LocalHTTPServer(('127.0.0.1', int(sys.argv[1])), Handler).serve_forever()
 """, encoding="utf-8")
             for command in (["git", "init", "-q"], ["git", "config", "user.email", "checks@example.invalid"],
                             ["git", "config", "user.name", "ProjectMind Checks"], ["git", "add", "."], ["git", "commit", "-qm", "base"]):
@@ -85,12 +95,12 @@ HTTPServer(('127.0.0.1', int(sys.argv[1])), Handler).serve_forever()
             subprocess.run(["git", "add", "."], cwd=repo, check=True, capture_output=True)
             subprocess.run(["git", "commit", "-qm", "head"], cwd=repo, check=True, capture_output=True)
             head = subprocess.run(["git", "rev-parse", "HEAD"], cwd=repo, check=True, capture_output=True, text=True).stdout.strip()
-            contract = {"id": "API-1", "app": {"start": ["python3", "server.py", "{port}"], "base_url": "http://127.0.0.1:{port}", "ready_path": "/ready", "env": []},
+            contract = {"id": "API-1", "app": {"start": [sys.executable, "server.py", "{port}"], "base_url": "http://127.0.0.1:{port}", "ready_path": "/ready", "env": []},
                         "criteria": [{"id": "AC-1", "steps": ["request GET /value", "expect_status 200", "expect_json value new"]}]}
             check_dir = repo / ".projectmind" / "checks" / "API-1"
             generate_checks(contract, check_dir)
             lock_checks(contract, check_dir, check_dir / "checks.lock.json", contract_digest(contract))
-            evidence = compare_behavior_checks(repo, base, head, contract, check_dir, check_dir / "checks.lock.json", timeout=8, reruns=1)
+            evidence = compare_behavior_checks(repo, base, head, contract, check_dir, check_dir / "checks.lock.json", timeout=15, reruns=1)
             self.assertEqual(evidence["criteria"]["AC-1"]["classification"], "discriminating", evidence)
             self.assertEqual(evidence["criteria"]["AC-1"]["before"], "failed")
             self.assertEqual(evidence["criteria"]["AC-1"]["after"], "passed")

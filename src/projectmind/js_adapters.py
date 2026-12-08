@@ -9,6 +9,8 @@ import subprocess
 import tempfile
 from pathlib import Path
 
+from .engine import clean_subprocess_env
+
 
 class AdapterUnavailable(RuntimeError):
     pass
@@ -82,8 +84,7 @@ def run_stryker(root: Path, changed_files: list[str], timeout: int = 120) -> dic
         try:
             # Mutation testing only needs executable discovery and its normal locale;
             # do not pass CI credentials or unrelated application secrets to npm.
-            clean_env = {"PATH": os.environ.get("PATH", ""), "HOME": str(Path.home()),
-                         "CI": "1", "PYTHONDONTWRITEBYTECODE": "1"}
+            clean_env = clean_subprocess_env({"HOME": str(Path.home()), "CI": "1"})
             result = subprocess.run(argv, cwd=snapshot, env=clean_env, capture_output=True,
                                     text=True, timeout=max(1, timeout), check=False)
         except subprocess.TimeoutExpired:

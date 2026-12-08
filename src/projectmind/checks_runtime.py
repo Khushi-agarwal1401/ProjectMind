@@ -7,7 +7,10 @@ import shlex
 import subprocess
 import unittest
 from pathlib import Path
-from urllib.request import Request, urlopen
+from urllib.parse import urlparse
+from urllib.request import ProxyHandler, Request, build_opener, urlopen
+
+from .engine import clean_subprocess_env
 
 
 def _allowed_environment(names: list[str]) -> dict[str, str]:
@@ -19,7 +22,7 @@ def _allowed_environment(names: list[str]) -> dict[str, str]:
 def execute_steps(steps: list[dict], base_url: str = "", allowed_env: list[str] | None = None) -> None:
     """Run supported API and CLI steps. Browser actions are skipped without Playwright."""
     base_url = os.environ.get("PROJECTMIND_BASE_URL", base_url)
-    env = {"PATH": os.environ.get("PATH", ""), **_allowed_environment(allowed_env or [])}
+    env = clean_subprocess_env(_allowed_environment(allowed_env or []), include_python_defaults=False)
     last = None
     for step in steps:
         command, args = step["command"], [str(v) for v in step.get("args", [])]
@@ -44,7 +47,10 @@ def execute_steps(steps: list[dict], base_url: str = "", allowed_env: list[str] 
             else:
                 data = " ".join(body).encode() if body else None
             try:
-                with urlopen(Request(url, data=data, method=method.upper(), headers=headers), timeout=30) as response:
+                request = Request(url, data=data, method=method.upper(), headers=headers)
+                opener = build_opener(ProxyHandler({})) if urlparse(url).hostname in {"localhost", "127.0.0.1", "::1"} else None
+                stream = opener.open(request, timeout=30) if opener is not None else urlopen(request, timeout=30)
+                with stream as response:
                     last = {"status": response.status, "headers": dict(response.headers.items()), "body": response.read().decode("utf-8", "replace")}
             except Exception as exc:
                 if getattr(exc, "code", None) is None:

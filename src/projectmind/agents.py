@@ -8,7 +8,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Protocol
 
-from .engine import canonical_json
+from .engine import canonical_json, clean_subprocess_env
 
 
 class AgentAdapter(Protocol):
@@ -32,7 +32,7 @@ class CommandAdapter:
         values = {"worktree": str(worktree), "feedback": feedback, "iteration": str(iteration)}
         argv = [next_part for part in self.argv for next_part in [part.replace("{worktree}", values["worktree"])
                 .replace("{feedback}", values["feedback"]).replace("{iteration}", values["iteration"])]]
-        env = {"PATH": os.environ.get("PATH", ""), "PYTHONDONTWRITEBYTECODE": "1", "PYTHONIOENCODING": "utf-8"}
+        env = clean_subprocess_env()
         try:
             result = subprocess.run(argv, cwd=worktree, env=env, capture_output=True, text=True,
                                     timeout=self.timeout, check=False)

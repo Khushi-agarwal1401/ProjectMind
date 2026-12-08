@@ -17,9 +17,9 @@ import xml.etree.ElementTree as ET
 from pathlib import Path, PurePosixPath
 from typing import Any
 from urllib.parse import urljoin, urlparse
-from urllib.request import urlopen
+from urllib.request import ProxyHandler, build_opener
 
-from .engine import ProjectMindError, changed_lines, mutation_candidates, run
+from .engine import ProjectMindError, changed_lines, clean_subprocess_env, mutation_candidates, run
 from .integrity import analyze_integrity, test_weakening
 from .checks import generate_checks, validate_steps
 
@@ -78,21 +78,24 @@ def _start_app(snapshot: Path, app: dict[str, Any], timeout: int) -> tuple[subpr
     allowed = app.get("env", [])
     if not isinstance(allowed, list) or not all(isinstance(name, str) and name.isidentifier() for name in allowed):
         return None, None, "app.env must contain environment variable names"
-    env = {"PATH": os.environ.get("PATH", ""), "PYTHONDONTWRITEBYTECODE": "1", "PYTHONIOENCODING": "utf-8", "PORT": str(port)}
-    env.update({name: os.environ[name] for name in allowed if name in os.environ})
+    extra_env = {"PORT": str(port)}
+    extra_env.update({name: os.environ[name] for name in allowed if name in os.environ})
+    env = clean_subprocess_env(extra_env)
     try:
         process = subprocess.Popen(argv, cwd=snapshot, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                                    stderr=subprocess.DEVNULL, start_new_session=(os.name == "posix"))
     except OSError as exc:
         return None, None, f"app failed to start: {type(exc).__name__}"
     ready_url = urljoin(url.rstrip("/") + "/", ready_path.lstrip("/"))
+    opener = build_opener(ProxyHandler({}))
     deadline = time.monotonic() + max(1, min(timeout, 60))
     while time.monotonic() < deadline:
         if process.poll() is not None:
             _stop_app(process)
             return None, None, f"app exited before readiness with code {process.returncode}"
         try:
-            with urlopen(ready_url, timeout=0.5) as response:
+            request_timeout = min(2.0, max(0.5, deadline - time.monotonic()))
+            with opener.open(ready_url, timeout=request_timeout) as response:
                 if 200 <= response.status < 300:
                     return process, url, None
         except Exception:
@@ -181,16 +184,16 @@ def compare_behavior_checks(repo: Path, base: str, head: str, contract: dict[str
                     process, resolved_url, start_error = _start_app(snapshot, app, timeout)
                     if start_error:
                         return {"status": "cannot_run", "stdout": "", "stderr": start_error}
-                env = {"PATH": os.environ.get("PATH", ""), "PYTHONDONTWRITEBYTECODE": "1", "PYTHONIOENCODING": "utf-8",
-                       "PYTHONPATH": package_root + os.pathsep + str(snapshot)}
+                extra_env = {"PYTHONPATH": package_root + os.pathsep + str(snapshot)}
                 if isinstance(resolved_url, str):
-                    env["PROJECTMIND_BASE_URL"] = resolved_url
+                    extra_env["PROJECTMIND_BASE_URL"] = resolved_url
                 if evidence_dir is not None:
-                    env["PROJECTMIND_EVIDENCE_DIR"] = str(evidence_dir / safe_ident)
-                    env["PROJECTMIND_EVIDENCE_PHASE"] = phase
+                    extra_env["PROJECTMIND_EVIDENCE_DIR"] = str(evidence_dir / safe_ident)
+                    extra_env["PROJECTMIND_EVIDENCE_PHASE"] = phase
                 for name in app.get("env", []) if isinstance(app.get("env", []), list) else []:
                     if isinstance(name, str) and name.isidentifier() and name in os.environ:
-                        env[name] = os.environ[name]
+                        extra_env[name] = os.environ[name]
+                env = clean_subprocess_env(extra_env)
                 try:
                     proc = subprocess.run([sys.executable, str(target)], cwd=snapshot, env=env, capture_output=True, text=True,
                                            timeout=timeout, check=False)
@@ -321,10 +324,10 @@ def _pytest(snapshot: Path, timeout: int, trace: bool = True, target: str | list
         plugin = '''import json, os, sys, pytest\nroot=os.path.realpath(os.environ["PROJECTMIND_TRACE_ROOT"])\noutput=os.environ["PROJECTMIND_TRACE_FILE"]\nhits={}\ndef trace(frame,event,arg):\n    path=os.path.realpath(frame.f_code.co_filename)\n    if path == root or path.startswith(root + os.sep):\n        if event == "line": hits.setdefault(path, set()).add(frame.f_lineno)\n        return trace\n    return None\ndef tracing_hook():\n    previous=sys.gettrace()\n    sys.settrace(trace)\n    try: yield\n    finally: sys.settrace(previous)\npytest_collection=pytest.hookimpl(hookwrapper=True,tryfirst=True)(tracing_hook)\npytest_runtest_setup=pytest.hookimpl(hookwrapper=True,tryfirst=True)(tracing_hook)\npytest_runtest_call=pytest.hookimpl(hookwrapper=True,tryfirst=True)(tracing_hook)\npytest_runtest_teardown=pytest.hookimpl(hookwrapper=True,tryfirst=True)(tracing_hook)\ndef pytest_sessionfinish(session,exitstatus):\n    with open(output,"w",encoding="utf-8") as f: json.dump({k:sorted(v) for k,v in hits.items()},f)\n'''
         (trace_dir / "pm_trace_plugin.py").write_text(plugin, encoding="utf-8")
     path_prefix = (str(trace_dir) + os.pathsep) if trace else ""
-    env = {"PATH": os.environ.get("PATH", ""), "PYTHONDONTWRITEBYTECODE": "1", "PYTHONIOENCODING": "utf-8",
-           "PYTHONPATH": path_prefix + str(snapshot / "src") + os.pathsep + str(snapshot)}
+    extra_env: dict[str, str] = {"PYTHONPATH": path_prefix + str(snapshot / "src") + os.pathsep + str(snapshot)}
     if trace:
-        env.update({"PROJECTMIND_TRACE_ROOT": str(snapshot), "PROJECTMIND_TRACE_FILE": str(coverage_path), "PYTEST_PLUGINS": "pm_trace_plugin"})
+        extra_env.update({"PROJECTMIND_TRACE_ROOT": str(snapshot), "PROJECTMIND_TRACE_FILE": str(coverage_path), "PYTEST_PLUGINS": "pm_trace_plugin"})
+    env = clean_subprocess_env(extra_env)
     executable = shutil.which("pytest")
     command = ([executable, "-q", f"--junitxml={junit}", *targets] if executable else [sys.executable, "-m", "pytest", "-q", f"--junitxml={junit}", *targets])
     try:

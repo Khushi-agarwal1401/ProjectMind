@@ -19,8 +19,24 @@ class ProjectMindError(RuntimeError):
     """Actionable user-facing failure."""
 
 
+def clean_subprocess_env(extra: dict[str, str] | None = None, *, include_python_defaults: bool = True) -> dict[str, str]:
+    """Return a minimal subprocess environment preserving OS runtime essentials without leaking secrets."""
+    env: dict[str, str] = {"PATH": os.environ.get("PATH", "")}
+    if include_python_defaults:
+        env["PYTHONDONTWRITEBYTECODE"] = "1"
+        env["PYTHONIOENCODING"] = "utf-8"
+    if os.name == "nt":
+        for key in ("SYSTEMROOT", "WINDIR", "COMSPEC", "PATHEXT", "TEMP", "TMP"):
+            value = os.environ.get(key)
+            if value:
+                env[key] = value
+    if extra:
+        env.update(extra)
+    return env
+
+
 def run(argv: list[str], cwd: Path, timeout: int = 120) -> subprocess.CompletedProcess[str]:
-    env = {"PATH": os.environ.get("PATH", ""), "PYTHONDONTWRITEBYTECODE": "1", "PYTHONIOENCODING": "utf-8"}
+    env = clean_subprocess_env()
     try:
         return subprocess.run(argv, cwd=cwd, env=env, text=True, capture_output=True, timeout=timeout, check=False)
     except subprocess.TimeoutExpired as exc:

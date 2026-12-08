@@ -1,6 +1,7 @@
 import unittest
+from unittest import mock
 
-from projectmind.engine import changed_lines, classify_test, gate, grade, grade_evidence, mutation_candidates
+from projectmind.engine import changed_lines, classify_test, clean_subprocess_env, gate, grade, grade_evidence, mutation_candidates
 from projectmind.explanations import CATALOG, explain
 
 
@@ -94,6 +95,27 @@ def run():
         mutated = source[:candidate["start"]] + candidate["mutated"] + source[candidate["end"]:]
         self.assertIn("x <= 1", mutated)
         self.assertIn("return x + 2", mutated)
+
+    def test_clean_subprocess_env_strips_secrets_and_preserves_windows_system_vars(self):
+        fake_env = {
+            "PATH": "/usr/bin",
+            "GITHUB_TOKEN": "secret-token",
+            "SYSTEMROOT": "C:\\Windows",
+            "COMSPEC": "C:\\Windows\\System32\\cmd.exe",
+            "TEMP": "C:\\Temp",
+        }
+        with mock.patch("projectmind.engine.os.environ", fake_env), mock.patch("projectmind.engine.os.name", "nt"):
+            env = clean_subprocess_env({"PORT": "8000"})
+        self.assertEqual(env["PATH"], "/usr/bin")
+        self.assertEqual(env["PORT"], "8000")
+        self.assertEqual(env["SYSTEMROOT"], "C:\\Windows")
+        self.assertEqual(env["COMSPEC"], "C:\\Windows\\System32\\cmd.exe")
+        self.assertEqual(env["TEMP"], "C:\\Temp")
+        self.assertNotIn("GITHUB_TOKEN", env)
+
+        with mock.patch("projectmind.engine.os.environ", fake_env), mock.patch("projectmind.engine.os.name", "posix"):
+            posix_env = clean_subprocess_env()
+        self.assertEqual(posix_env, {"PATH": "/usr/bin", "PYTHONDONTWRITEBYTECODE": "1", "PYTHONIOENCODING": "utf-8"})
 
 
 if __name__ == "__main__":
