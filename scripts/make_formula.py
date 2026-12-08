@@ -22,8 +22,8 @@ def validate(version: str, url: str, checksum: str, python_formula: str, homepag
         raise ValueError("--version must be stable semantic version X.Y.Z")
     parsed = urlparse(url)
     if (parsed.scheme != "https" or parsed.hostname != "files.pythonhosted.org" or
-            not parsed.path.startswith("/packages/") or not parsed.path.endswith(f"/projectmind-{version}.tar.gz")):
-        raise ValueError("--url must be the published PyPI sdist URL for this project and version")
+            not parsed.path.startswith("/packages/") or not parsed.path.endswith(f"/projectmind_cli-{version}.tar.gz")):
+        raise ValueError("--url must be the published PyPI sdist URL for projectmind-cli and this version")
     if not re.fullmatch(r"[0-9a-fA-F]{64}", checksum):
         raise ValueError("--sha256 must contain exactly 64 hexadecimal digits")
     if not re.fullmatch(r"python(?:@\d+\.\d+)?", python_formula):

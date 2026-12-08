@@ -25,7 +25,7 @@ runs:
       shell: bash
       env:
         PROJECTMIND_VERSION: ${{ inputs.version }}
-      run: python -m pip install "projectmind==${PROJECTMIND_VERSION}"
+      run: python -m pip install "projectmind-cli==${PROJECTMIND_VERSION}"
     - name: Verify change
       shell: bash
       env:

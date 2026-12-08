@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 # Pinned Hatchling provides standards-compliant src-layout builds without a custom backend.
 
 [project]
-name = "projectmind"
+name = "projectmind-cli"
 dynamic = ["version"]
 description = "Deterministic evidence for software changes"
 readme = "README.md"

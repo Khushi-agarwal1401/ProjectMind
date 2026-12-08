@@ -26,7 +26,7 @@ try:
     from starlette.exceptions import HTTPException as StarletteHTTPException
     from starlette.middleware.sessions import SessionMiddleware
 except ImportError as exc:  # pragma: no cover - environment-dependent optional feature
-    raise RuntimeError("The ProjectMind web API requires FastAPI. Install with: python -m pip install 'projectmind[web]'.") from exc
+    raise RuntimeError("The ProjectMind web API requires FastAPI. Install with: python -m pip install 'projectmind-cli[web]'.") from exc
 
 
 ROLES = {"Owner": 5, "Admin": 4, "Member": 3, "Reviewer": 2, "Agent": 1}

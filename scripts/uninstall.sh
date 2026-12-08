@@ -14,10 +14,10 @@ COMMAND_LINK="$HOME/.local/bin/projectmind"
 METHOD=""
 if [ -f "$APP_DIR/install-method" ]; then METHOD=$(cat "$APP_DIR/install-method"); fi
 
-if [ "$METHOD" = "pipx" ] || { [ -z "$METHOD" ] && command -v pipx >/dev/null 2>&1 && pipx list --json 2>/dev/null | python3 -c 'import json,sys; raise SystemExit(0 if "projectmind" in json.load(sys.stdin).get("venvs", {}) else 1)' >/dev/null 2>&1; }; then
-  echo "Plan: run pipx uninstall projectmind."
+if [ "$METHOD" = "pipx" ] || { [ -z "$METHOD" ] && command -v pipx >/dev/null 2>&1 && pipx list --json 2>/dev/null | python3 -c 'import json,sys; raise SystemExit(0 if "projectmind-cli" in json.load(sys.stdin).get("venvs", {}) else 1)' >/dev/null 2>&1; }; then
+  echo "Plan: run pipx uninstall projectmind-cli."
   [ "$DRY_RUN" -eq 0 ] || exit 0
-  pipx uninstall projectmind
+  pipx uninstall projectmind-cli
   rm -f "$APP_DIR/install-method"
   rmdir "$APP_DIR" 2>/dev/null || true
   exit 0
@@ -42,5 +42,5 @@ if [ -d "$VENV" ]; then
 fi
 
 echo "No ProjectMind pipx installation or installer-managed virtual environment was found." >&2
-echo "For other installs use: python -m pip uninstall projectmind" >&2
+echo "For other installs use: python -m pip uninstall projectmind-cli" >&2
 exit 2

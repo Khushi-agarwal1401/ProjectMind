@@ -34,23 +34,23 @@ def installation_info() -> dict[str, object]:
         method = "homebrew"
         upgrade = "brew upgrade projectmind"
         uninstall = "brew uninstall projectmind"
-    elif any("/pipx/venvs/projectmind/" in value for value in prefixes):
+    elif any("/pipx/venvs/projectmind-cli/" in value for value in prefixes):
         method = "pipx"
-        upgrade = "pipx upgrade projectmind"
-        uninstall = "pipx uninstall projectmind"
+        upgrade = "pipx upgrade projectmind-cli"
+        uninstall = "pipx uninstall projectmind-cli"
     elif (module_path.parents[2] / ".git").exists():
         method = "source checkout"
         source_root = module_path.parents[2]
         upgrade = f"cd {_shell_path(source_root)} && python -m pip install --upgrade ."
-        uninstall = "python -m pip uninstall projectmind"
+        uninstall = "python -m pip uninstall projectmind-cli"
     elif sys.prefix != sys.base_prefix:
         method = "virtual environment"
-        upgrade = "python -m pip install --upgrade projectmind"
-        uninstall = "python -m pip uninstall projectmind"
+        upgrade = "python -m pip install --upgrade projectmind-cli"
+        uninstall = "python -m pip uninstall projectmind-cli"
     else:
         method = "system Python environment"
-        upgrade = "pipx install projectmind"
-        uninstall = "python -m pip uninstall projectmind"
+        upgrade = "pipx install projectmind-cli"
+        uninstall = "python -m pip uninstall projectmind-cli"
 
     if invocation.suffix.casefold() != ".pyz":
         current_command = script_path or path_command

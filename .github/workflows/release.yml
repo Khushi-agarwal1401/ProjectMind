@@ -24,7 +24,7 @@ jobs:
       - name: Upload Python distributions for publishing
         uses: actions/upload-artifact@v5
         with:
-          name: projectmind-python-dist
+          name: projectmind-cli-python-dist
           path: |
             dist/*.whl
             dist/*.tar.gz
@@ -32,7 +32,7 @@ jobs:
       - name: Upload full release artifacts
         uses: actions/upload-artifact@v5
         with:
-          name: projectmind-release-artifacts
+          name: projectmind-cli-release-artifacts
           path: dist/
           if-no-files-found: error
 
@@ -46,7 +46,7 @@ jobs:
     steps:
       - uses: actions/download-artifact@v6
         with:
-          name: projectmind-python-dist
+          name: projectmind-cli-python-dist
           path: dist/
       - name: Publish to TestPyPI using trusted publishing
         uses: pypa/gh-action-pypi-publish@release/v1
@@ -71,7 +71,7 @@ jobs:
         run: |
           version="${GITHUB_REF_NAME#v}"
           for attempt in 1 2 3 4 5 6; do
-            if python -m pip install --no-deps --index-url https://test.pypi.org/simple "projectmind==$version"; then
+            if python -m pip install --no-deps --index-url https://test.pypi.org/simple "projectmind-cli==$version"; then
               break
             fi
             if [ "$attempt" -eq 6 ]; then exit 1; fi
@@ -91,7 +91,7 @@ jobs:
     steps:
       - uses: actions/download-artifact@v6
         with:
-          name: projectmind-python-dist
+          name: projectmind-cli-python-dist
           path: dist/
       - name: Publish to PyPI using trusted publishing
         uses: pypa/gh-action-pypi-publish@release/v1
@@ -106,7 +106,7 @@ jobs:
     steps:
       - uses: actions/download-artifact@v6
         with:
-          name: projectmind-release-artifacts
+          name: projectmind-cli-release-artifacts
           path: dist/
       - name: Create release and attach all artifacts
         env:

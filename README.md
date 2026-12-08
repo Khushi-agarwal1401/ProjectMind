@@ -4,15 +4,15 @@ ProjectMind checks whether a software change has evidence behind it. Coding agen
 
 ## Install
 
-ProjectMind requires Python 3.11 or newer. The commands below are **NOT TESTED HERE**: ProjectMind is not published to PyPI yet. They are the intended commands after publication.
+ProjectMind requires Python 3.11 or newer. The PyPI distribution is named `projectmind-cli`; the command it installs is `projectmind`. The commands below are **NOT TESTED HERE**: ProjectMind is not published to PyPI yet. They are the intended commands after publication.
 
 ```sh
-pipx install projectmind
+pipx install projectmind-cli
 projectmind --version
 projectmind doctor
 ```
 
-Upgrade and uninstall with `pipx upgrade projectmind` and `pipx uninstall projectmind`.
+Upgrade and uninstall with `pipx upgrade projectmind-cli` and `pipx uninstall projectmind-cli`.
 
 For an isolated virtual environment (also **NOT TESTED HERE** against a published package):
 
@@ -20,10 +20,10 @@ For an isolated virtual environment (also **NOT TESTED HERE** against a publishe
 python3 -m venv .venv
 # macOS/Linux: source .venv/bin/activate
 # Windows PowerShell: .venv\Scripts\Activate.ps1
-python -m pip install projectmind
+python -m pip install projectmind-cli
 projectmind --version
-python -m pip install --upgrade projectmind  # upgrade
-python -m pip uninstall projectmind         # uninstall
+python -m pip install --upgrade projectmind-cli  # upgrade
+python -m pip uninstall projectmind-cli         # uninstall
 ```
 
 On macOS, Homebrew Python may report `externally-managed-environment` for global pip installs. Use pipx or a virtual environment; never bypass PEP 668. PyPI, Homebrew tap, and release installer downloads are not available yet. The standalone zipapp is only built locally: `python3 projectmind.pyz COMMAND`.
@@ -34,7 +34,7 @@ On macOS, Homebrew Python may report `externally-managed-environment` for global
 | Linux | NOT TESTED HERE |
 | Windows | NOT TESTED HERE |
 
-Optional extras are `web`, `browser`, `sheets`, `js`, and `mcp`; install them in an active venv with `python -m pip install 'projectmind[web]'` (replace `web` as needed), or inject an extra into an existing pipx environment with `pipx inject projectmind 'projectmind[web]'`. The package's public install commands remain untested until a release is published. `projectmind doctor` lists missing extras and their install commands.
+Optional extras are `web`, `browser`, `sheets`, `js`, and `mcp`; install them in an active venv with `python -m pip install 'projectmind-cli[web]'` (replace `web` as needed), or inject an extra into an existing pipx environment with `pipx inject projectmind-cli 'projectmind-cli[web]'`. The package's public install commands remain untested until a release is published. `projectmind doctor` lists missing extras and their install commands.
 
 ### Coding-agent skill
 
@@ -117,6 +117,6 @@ ProjectMind cannot prove behavior omitted from the contract or judge business lo
 | `externally-managed-environment` | Use pipx or create a virtual environment. Do not use `--break-system-packages`. |
 | Python is too old | Install Python 3.11 or newer, then recreate the virtual environment. |
 | `pytest` is missing in the audited project | Install pytest into that project's environment; ProjectMind reports the test step as unavailable until then. |
-| Browser checks are skipped | Install `projectmind[browser]` and run `python -m playwright install chromium`. |
+| Browser checks are skipped | Install `projectmind-cli[browser]` and run `python -m playwright install chromium`. |
 
 **License:** not yet chosen. The repository currently contains an MIT `LICENSE` file and MIT package metadata; that existing inconsistency needs maintainer resolution before release.

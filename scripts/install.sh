@@ -27,17 +27,17 @@ COMMAND_LINK="$HOME/.local/bin/projectmind"
 MARKER="$APP_DIR/install-method"
 
 if command -v pipx >/dev/null 2>&1; then
-  if pipx list --json 2>/dev/null | "$PYTHON" -c 'import json,sys; raise SystemExit(0 if "projectmind" in json.load(sys.stdin).get("venvs", {}) else 1)' >/dev/null 2>&1; then
-    ACTION="PIPX_DEFAULT_PYTHON='$PYTHON' pipx upgrade projectmind"
+  if pipx list --json 2>/dev/null | "$PYTHON" -c 'import json,sys; raise SystemExit(0 if "projectmind-cli" in json.load(sys.stdin).get("venvs", {}) else 1)' >/dev/null 2>&1; then
+    ACTION="PIPX_DEFAULT_PYTHON='$PYTHON' pipx upgrade projectmind-cli"
   else
-    ACTION="PIPX_DEFAULT_PYTHON='$PYTHON' pipx install projectmind"
+    ACTION="PIPX_DEFAULT_PYTHON='$PYTHON' pipx install projectmind-cli"
   fi
   printf 'Plan: use Python %s and pipx; run %s.\n' "$PYTHON" "$ACTION"
   [ "$DRY_RUN" -eq 0 ] || exit 0
-  if pipx list --json 2>/dev/null | "$PYTHON" -c 'import json,sys; raise SystemExit(0 if "projectmind" in json.load(sys.stdin).get("venvs", {}) else 1)' >/dev/null 2>&1; then
-    PIPX_DEFAULT_PYTHON="$PYTHON" pipx upgrade projectmind
+  if pipx list --json 2>/dev/null | "$PYTHON" -c 'import json,sys; raise SystemExit(0 if "projectmind-cli" in json.load(sys.stdin).get("venvs", {}) else 1)' >/dev/null 2>&1; then
+    PIPX_DEFAULT_PYTHON="$PYTHON" pipx upgrade projectmind-cli
   else
-    PIPX_DEFAULT_PYTHON="$PYTHON" pipx install projectmind
+    PIPX_DEFAULT_PYTHON="$PYTHON" pipx install projectmind-cli
   fi
   mkdir -p "$APP_DIR"
   printf 'pipx\n' > "$MARKER"
@@ -68,7 +68,7 @@ if [ -x "$VENV/bin/python" ]; then
 else
   ACTION="create a virtual environment at $VENV"
 fi
-printf 'Plan: use Python %s; %s; install projectmind from PyPI; link %s.\n' "$PYTHON" "$ACTION" "$COMMAND_LINK"
+printf 'Plan: use Python %s; %s; install projectmind-cli from PyPI; link %s.\n' "$PYTHON" "$ACTION" "$COMMAND_LINK"
 if [ "$DRY_RUN" -eq 1 ]; then
   echo "Dry run: no files were changed."
   exit 0
@@ -78,13 +78,13 @@ mkdir -p "$APP_DIR"
 if [ ! -x "$VENV/bin/python" ]; then
   "$PYTHON" -m venv "$VENV"
 fi
-"$VENV/bin/python" -m pip install --upgrade projectmind
+"$VENV/bin/python" -m pip install --upgrade projectmind-cli
 mkdir -p "$HOME/.local/bin"
 if [ ! -L "$COMMAND_LINK" ]; then
   ln -s "$VENV/bin/projectmind" "$COMMAND_LINK"
 fi
 printf 'venv\n' > "$MARKER"
-echo "Installed. Upgrade with: $VENV/bin/python -m pip install --upgrade projectmind"
+echo "Installed. Upgrade with: $VENV/bin/python -m pip install --upgrade projectmind-cli"
 echo "Uninstall with: scripts/uninstall.sh"
 case ":${PATH}:" in
   *":$HOME/.local/bin:"*) ;;

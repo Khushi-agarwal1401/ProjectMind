@@ -568,12 +568,12 @@ def main(argv: list[str] | None = None) -> int:
                      "tree_sitter_typescript": module_available("tree_sitter_typescript"), "openpyxl": module_available("openpyxl"),
                      "mcp_sdk": module_available("mcp"), "stryker": shutil.which("stryker")}
             fixes = {"coverage": "python -m pip install coverage", "pytest": "python -m pip install pytest",
-                     "fastapi": "python -m pip install 'projectmind[web]'", "uvicorn": "python -m pip install 'projectmind[web]'",
-                     "playwright": "python -m pip install 'projectmind[browser]' && python -m playwright install chromium",
-                     "chromium": "python -m playwright install chromium", "tree_sitter": "python -m pip install 'projectmind[js]'",
-                     "tree_sitter_javascript": "python -m pip install 'projectmind[js]'",
-                     "tree_sitter_typescript": "python -m pip install 'projectmind[js]'",
-                     "openpyxl": "python -m pip install 'projectmind[sheets]'", "mcp_sdk": "python -m pip install 'projectmind[mcp]'",
+                     "fastapi": "python -m pip install 'projectmind-cli[web]'", "uvicorn": "python -m pip install 'projectmind-cli[web]'",
+                     "playwright": "python -m pip install 'projectmind-cli[browser]' && python -m playwright install chromium",
+                     "chromium": "python -m playwright install chromium", "tree_sitter": "python -m pip install 'projectmind-cli[js]'",
+                     "tree_sitter_javascript": "python -m pip install 'projectmind-cli[js]'",
+                     "tree_sitter_typescript": "python -m pip install 'projectmind-cli[js]'",
+                     "openpyxl": "python -m pip install 'projectmind-cli[sheets]'", "mcp_sdk": "python -m pip install 'projectmind-cli[mcp]'",
                      "stryker": "npm install --save-dev @stryker-mutator/core @stryker-mutator/jest-runner"}
             if platform.system() == "Darwin":
                 fixes.update({"git": "brew install git", "node": "brew install node", "ollama": "Install Ollama from https://ollama.com/download"})
@@ -587,16 +587,16 @@ def main(argv: list[str] | None = None) -> int:
                       "browser": tools["playwright"] and bool(tools["chromium"]), "sheets": tools["openpyxl"],
                       "js": tools["tree_sitter"] and tools["tree_sitter_javascript"] and tools["tree_sitter_typescript"],
                       "mcp": tools["mcp_sdk"]}
-            extra_fixes = {"web": "python -m pip install 'projectmind[web]'",
-                           "browser": "python -m pip install 'projectmind[browser]' && python -m playwright install chromium",
-                           "sheets": "python -m pip install 'projectmind[sheets]'",
-                           "js": "python -m pip install 'projectmind[js]'",
-                           "mcp": "python -m pip install 'projectmind[mcp]'"}
+            extra_fixes = {"web": "python -m pip install 'projectmind-cli[web]'",
+                           "browser": "python -m pip install 'projectmind-cli[browser]' && python -m playwright install chromium",
+                           "sheets": "python -m pip install 'projectmind-cli[sheets]'",
+                           "js": "python -m pip install 'projectmind-cli[js]'",
+                           "mcp": "python -m pip install 'projectmind-cli[mcp]'"}
             missing_extras = [{"extra": name, "install": extra_fixes[name]} for name, present in extras.items() if not present]
             result = {"available": tools, "skipped": skipped, "installation": installation_info(),
                       "optional_extras": {"available": [name for name, present in extras.items() if present],
                                            "missing": missing_extras,
-                                           "install_all": "python -m pip install 'projectmind[all]'"}}
+                                           "install_all": "python -m pip install 'projectmind-cli[all]'"}}
             print(canonical_json(result), end="")
             return 0
         if args.command == "mcp":
@@ -971,8 +971,8 @@ def main(argv: list[str] | None = None) -> int:
                 from .web import create_app
             except (ImportError, RuntimeError) as exc:
                 message = str(exc)
-                if "projectmind[web]" not in message:
-                    message = "The local API needs FastAPI and Uvicorn. Install with: python -m pip install 'projectmind[web]'."
+                if "projectmind-cli[web]" not in message:
+                    message = "The local API needs FastAPI and Uvicorn. Install with: python -m pip install 'projectmind-cli[web]'."
                 raise ProjectMindError(message) from exc
             uvicorn.run(create_app(root / args.database, local_mode=not args.team_mode), host=args.host, port=args.port, log_level="info")
             return 0
@@ -981,7 +981,7 @@ def main(argv: list[str] | None = None) -> int:
             destination = _repo_file(root, args.out, "Probe output") if args.out else root / ".projectmind" / "probes" / run_id
             result = adversarial_probe(args.url, destination / "evidence", allow_remote=args.allow_remote, acknowledged=args.yes)
             if result.get("status") == "skipped":
-                print("projectmind: browser probing needs the optional browser extra. Install with: python -m pip install 'projectmind[browser]' && python -m playwright install chromium", file=sys.stderr)
+                print("projectmind: browser probing needs the optional browser extra. Install with: python -m pip install 'projectmind-cli[browser]' && python -m playwright install chromium", file=sys.stderr)
                 print(canonical_json(result), end="")
                 return 2
             result["run_id"] = run_id
@@ -1003,7 +1003,7 @@ def main(argv: list[str] | None = None) -> int:
         if args.command == "audit-sheet":
             result = audit_sheet(_repo_file(root, args.file, "Spreadsheet"), _repo_file(root, args.source, "Source spreadsheet") if args.source else None)
             if result.get("status") == "skipped":
-                result["reason"] = "Spreadsheet auditing needs the optional sheets extra; install with: python -m pip install 'projectmind[sheets]'"
+                result["reason"] = "Spreadsheet auditing needs the optional sheets extra; install with: python -m pip install 'projectmind-cli[sheets]'"
             if args.out:
                 output = _repo_file(root, args.out, "Audit output")
                 if output.suffix.lower() == ".json":

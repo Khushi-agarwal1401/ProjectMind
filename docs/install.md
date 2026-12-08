@@ -1,12 +1,12 @@
 # Install ProjectMind
 
-ProjectMind needs Python 3.11 or newer. The PyPI and Homebrew channels below are ready for use after a maintainer publishes the first release. PyPI availability was unknown when checked because the registry request failed at DNS resolution. No release was published from this workspace.
+ProjectMind needs Python 3.11 or newer. The PyPI distribution is named `projectmind-cli`; the command it installs is `projectmind`. The PyPI and Homebrew channels below are ready for use after a maintainer publishes the first release.
 
 ## Install channels
 
 | Channel | Install | Requirements |
 | --- | --- | --- |
-| pipx | `pipx install projectmind` | Python 3.11+; published PyPI package; pipx on PATH |
+| pipx | `pipx install projectmind-cli` | Python 3.11+; published PyPI package; pipx on PATH |
 | Homebrew tap | `brew tap YOURUSER/tap` then `brew install YOURUSER/tap/projectmind` | macOS or Linux; maintainer-created `YOURUSER/homebrew-tap` with `Formula/projectmind.rb` |
 | zipapp | `python3 projectmind.pyz COMMAND` | Python 3.11+; download `projectmind.pyz` from the release assets |
 | Installer scripts | `sh install.sh` or `powershell -ExecutionPolicy Bypass -File .\install.ps1` | Download the matching installer asset from a GitHub Release; Python 3.11+ |
@@ -29,13 +29,13 @@ The CLI currently accepts the demo name positionally (`demo strong`). Quickstart
 
 ### Optional features
 
-Install an extra into a pipx environment with `pipx inject projectmind 'projectmind[web]'`; replace `web` with `browser`, `sheets`, `js`, `mcp`, or `all`. For a regular virtual environment use `python -m pip install 'projectmind[web]'`. Browser support also needs `python -m playwright install chromium`. `projectmind doctor` prints available extras and install commands. The core package uses only the Python standard library.
+Install an extra into a pipx environment with `pipx inject projectmind-cli 'projectmind-cli[web]'`; replace `web` with `browser`, `sheets`, `js`, `mcp`, or `all`. For a regular virtual environment use `python -m pip install 'projectmind-cli[web]'`. Browser support also needs `python -m playwright install chromium`. `projectmind doctor` prints available extras and install commands. The core package uses only the Python standard library.
 
 ## Upgrade and uninstall
 
 | Channel | Upgrade | Uninstall |
 | --- | --- | --- |
-| pipx | `pipx upgrade projectmind` | `pipx uninstall projectmind` |
+| pipx | `pipx upgrade projectmind-cli` | `pipx uninstall projectmind-cli` |
 | Homebrew tap | `brew upgrade projectmind` | `brew uninstall projectmind` |
 | zipapp, macOS/Linux | `install -m 755 ./projectmind.pyz "$HOME/.local/bin/projectmind"` | `rm -- "$HOME/.local/bin/projectmind"` |
 | zipapp, Windows | `Copy-Item -Force .\projectmind.pyz (Join-Path $env:LOCALAPPDATA 'ProjectMind\projectmind.pyz')` | `Remove-Item -Force (Join-Path $env:LOCALAPPDATA 'ProjectMind\projectmind.pyz')` |
@@ -68,7 +68,7 @@ For a short `projectmind` command on Windows, put a `.cmd` shim that runs `py -3
 | Python is too old | Check `python3 --version` or `py -3 --version`; install Python 3.11 or newer. |
 | Permission error | Do not use `sudo`. Use pipx or the installer’s per-user environment; ensure your data directory is writable. |
 | Audited project has no `pytest` | Activate that project’s own virtual environment and install its test requirements; if it uses pytest, run `python -m pip install pytest` there. |
-| Browser check says `skipped` | Install `projectmind[browser]`, then run `python -m playwright install chromium`. |
+| Browser check says `skipped` | Install `projectmind-cli[browser]`, then run `python -m playwright install chromium`. |
 
 ## Safety and privacy
 
@@ -85,8 +85,8 @@ ProjectMind runs tests and app commands from the audited project and may execute
 
 ## Maintainer release checklist
 
-1. Confirm the PyPI name using `python scripts/check_name.py projectmind`; this session returned `unknown` because DNS resolution failed.
-2. Register the PyPI and TestPyPI trusted publishers for the actual repository and `.github/workflows/release.yml`, using the `pypi` and `testpypi` environments.
+1. Confirm the PyPI name using `python scripts/check_name.py projectmind-cli`.
+2. Register the PyPI and TestPyPI pending publishers for project `projectmind-cli`, repository `Khushi-agarwal1401/ProjectMind`, workflow `.github/workflows/release.yml`, using the `pypi` and `testpypi` environments.
 3. Push a `vX.Y.Z` tag. The release workflow publishes to TestPyPI first, then PyPI, and checks the install from the generated artifacts before publishing.
 4. Test installation from TestPyPI on a clean environment before relying on the PyPI channel.
 5. Create the `YOURUSER/homebrew-tap` repository. Generate a formula using the real `--version`, PyPI `--url`, `--sha256`, `--python-formula`, and `--homepage` arguments, then place it at `homebrew-tap/Formula/projectmind.rb`.

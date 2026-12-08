@@ -33,12 +33,12 @@ $Marker = Join-Path $AppDir 'install-method'
 $Pipx = Get-Command pipx -ErrorAction SilentlyContinue
 if ($Pipx) {
     $Installed = $false
-    try { $Installed = ((pipx list --json | ConvertFrom-Json).venvs.PSObject.Properties.Name -contains 'projectmind') } catch { }
-    $Action = if ($Installed) { 'pipx upgrade projectmind' } else { 'pipx install projectmind' }
+    try { $Installed = ((pipx list --json | ConvertFrom-Json).venvs.PSObject.Properties.Name -contains 'projectmind-cli') } catch { }
+    $Action = if ($Installed) { 'pipx upgrade projectmind-cli' } else { 'pipx install projectmind-cli' }
     Write-Output "Plan: use Python $Python $($Prefix -join ' '); run $Action."
     if ($DryRun) { Write-Output 'Dry run: no files were changed.'; exit 0 }
     $env:PIPX_DEFAULT_PYTHON = (Get-Command $Python).Source
-    if ($Installed) { pipx upgrade projectmind } else { pipx install projectmind }
+    if ($Installed) { pipx upgrade projectmind-cli } else { pipx install projectmind-cli }
     New-Item -ItemType Directory -Force -Path $AppDir | Out-Null
     Set-Content -Path $Marker -Value 'pipx' -NoNewline
     exit 0
@@ -52,17 +52,17 @@ if ($ExistingShim -and ((Get-Content -Raw $Shim) -notlike "*$Venv*")) {
     throw "Cannot replace $Shim because it is not this installer's ProjectMind shim. Move it aside and retry."
 }
 $Action = if (Test-Path (Join-Path $Venv 'Scripts/python.exe')) { "upgrade the existing environment at $Venv" } else { "create a virtual environment at $Venv" }
-Write-Output "Plan: use Python $Python; $Action; install projectmind from PyPI; create command shim at $Shim."
+Write-Output "Plan: use Python $Python; $Action; install projectmind-cli from PyPI; create command shim at $Shim."
 if ($DryRun) { Write-Output 'Dry run: no files were changed.'; exit 0 }
 
 New-Item -ItemType Directory -Force -Path $AppDir | Out-Null
 if (-not (Test-Path (Join-Path $Venv 'Scripts/python.exe'))) { & $Python @Prefix -m venv $Venv }
 $VenvPython = Join-Path $Venv 'Scripts/python.exe'
-& $VenvPython -m pip install --upgrade projectmind
+& $VenvPython -m pip install --upgrade projectmind-cli
 New-Item -ItemType Directory -Force -Path $ShimDir | Out-Null
 Set-Content -Path $Shim -Value "@echo off`r`n`"$VenvPython`" -m projectmind %*`r`n" -Encoding ASCII
 Set-Content -Path $Marker -Value 'venv' -NoNewline
-Write-Output "Installed. Upgrade with: $VenvPython -m pip install --upgrade projectmind"
+Write-Output "Installed. Upgrade with: $VenvPython -m pip install --upgrade projectmind-cli"
 Write-Output "Uninstall with: powershell -ExecutionPolicy Bypass -File scripts/uninstall.ps1"
 if (($env:PATH -split ';') -notcontains $ShimDir) {
     Write-Output "PATH advice: add $ShimDir to your user PATH in Windows Settings, then open a new terminal."

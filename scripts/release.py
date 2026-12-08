@@ -19,6 +19,8 @@ from zipfile import ZipFile
 
 ROOT = Path(__file__).resolve().parents[1]
 DIST = ROOT / "dist"
+DISTRIBUTION_NAME = "projectmind-cli"
+DISTRIBUTION_FILE_STEM = DISTRIBUTION_NAME.replace("-", "_")
 EXPECTED_DATA_SUFFIXES = {".sql", ".css"}
 
 
@@ -42,8 +44,8 @@ def version_info() -> tuple[str, str]:
     if not match:
         raise RuntimeError("src/projectmind/_version.py has no literal __version__")
     version = match.group(1)
-    if metadata["project"]["name"] != "projectmind":
-        raise RuntimeError("pyproject package name and CLI package do not match")
+    if metadata["project"]["name"] != DISTRIBUTION_NAME:
+        raise RuntimeError(f"pyproject project name must be {DISTRIBUTION_NAME}")
     if not re.fullmatch(r"\d+\.\d+\.\d+", version):
         raise RuntimeError(f"version must be stable semver X.Y.Z: {version}")
     return version, "v" + version
@@ -169,7 +171,8 @@ def main(argv: list[str] | None = None) -> int:
         DIST.mkdir(exist_ok=True)
         for name in ("SHA256SUMS", "projectmind.pyz", "install.sh", "uninstall.sh", "install.ps1", "uninstall.ps1"):
             (DIST / name).unlink(missing_ok=True)
-        for pattern in ("projectmind-*.whl", "projectmind-*.tar.gz"):
+        for pattern in ("projectmind-*.whl", "projectmind-*.tar.gz",
+                        f"{DISTRIBUTION_FILE_STEM}-*.whl", f"{DISTRIBUTION_FILE_STEM}-*.tar.gz"):
             for stale in DIST.glob(pattern):
                 stale.unlink()
         with tempfile.TemporaryDirectory(prefix="projectmind-release-") as temporary:
@@ -208,7 +211,7 @@ def main(argv: list[str] | None = None) -> int:
         for path in [*artifacts, checksum_file]:
             print(f"  {path.name}  {path.stat().st_size} bytes  sha256={sha256(path)}")
         print("Maintainer checklist (manual; no account action was performed):")
-        print("  1. Confirm the PyPI project name is available and register the project.")
+        print(f"  1. Confirm the PyPI project name {DISTRIBUTION_NAME} is available and register its pending publishers.")
         print("  2. Register GitHub trusted publishers for the testpypi and pypi environments.")
         print("  3. Install and smoke-test on TestPyPI before approving the pypi environment.")
         print(f"  4. Push the {tag} version tag after reviewing these artifacts.")

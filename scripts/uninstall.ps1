@@ -8,10 +8,10 @@ $Marker = Join-Path $AppDir 'install-method'
 $Method = if (Test-Path $Marker) { (Get-Content -Raw $Marker).Trim() } else { '' }
 $Pipx = Get-Command pipx -ErrorAction SilentlyContinue
 
-if (($Method -eq 'pipx') -or ((-not $Method) -and $Pipx -and ((pipx list --json | ConvertFrom-Json).venvs.PSObject.Properties.Name -contains 'projectmind'))) {
-    Write-Output 'Plan: run pipx uninstall projectmind.'
+if (($Method -eq 'pipx') -or ((-not $Method) -and $Pipx -and ((pipx list --json | ConvertFrom-Json).venvs.PSObject.Properties.Name -contains 'projectmind-cli'))) {
+    Write-Output 'Plan: run pipx uninstall projectmind-cli.'
     if ($DryRun) { exit 0 }
-    pipx uninstall projectmind
+    pipx uninstall projectmind-cli
     Remove-Item $Marker -ErrorAction SilentlyContinue
     if (Test-Path $AppDir) { Remove-Item $AppDir -Force -ErrorAction SilentlyContinue }
     exit 0
@@ -31,4 +31,4 @@ if (Test-Path $Venv) {
     exit 0
 }
 
-throw 'No ProjectMind pipx installation or installer-managed virtual environment was found. For other installs use: python -m pip uninstall projectmind'
+throw 'No ProjectMind pipx installation or installer-managed virtual environment was found. For other installs use: python -m pip uninstall projectmind-cli'
